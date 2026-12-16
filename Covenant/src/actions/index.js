@@ -1,0 +1,14 @@
+import { evaluateOptionCore, submitProposalCore } from './core.js';
+import { investigateCore, captureCore } from './investigate.js';
+import { executeApproved } from '../execution/execute.js';
+
+const safe = (fn) => async (payload, context) => {
+  try { return await fn(payload, context.accountId); }
+  catch (e) { return { error: String(e.message ?? e) }; }   // the agent sees a readable error, not a crash
+};
+
+export const investigate = safe((p, who) => investigateCore(p.issueKey, who));
+export const capture     = safe((p, who) => captureCore(p, who));
+export const evaluate    = safe((p, who) => evaluateOptionCore(p, who));
+export const submit      = safe((p, who) => submitProposalCore(p, who));
+export const execute     = safe((p, who) => executeApproved(p.executionId, who));

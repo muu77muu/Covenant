@@ -43,7 +43,39 @@ modules:
       description: Returns risk state, reasons, affected work and governing decisions for a Jira issue or commitment.
       inputs:
         issueKey: { title: Issue key, type: string, required: true, description: The Jira issue to investigate }
-    # ...the other four actions follow the same shape (Step 9)
+    - key: capture-agreement
+      name: Capture agreement
+      function: act-capture
+      actionVerb: CREATE
+      description: Proposes a commitment or decision from a Jira comment. Nothing is authoritative until a person confirms it in the Kept panel.
+      inputs:
+        issueKey:      { title: Issue key,  type: string, required: true,  description: Issue holding the source comment }
+        commentId:     { title: Comment id, type: string, required: false, description: Source comment id }
+        classification: { title: Class,      type: string, required: true,  description: commitment | decision | tentative_estimate | renegotiation | fulfilment_signal | not_agreement }
+        proposalJson:  { title: Proposal,   type: string, required: false, description: "JSON with statement, recipientTeam, committedDate, or rules[] for decisions" }
+    - key: evaluate-recovery-option
+      name: Evaluate recovery option
+      function: act-evaluate
+      actionVerb: GET
+      description: Checks a structured recovery option against confirmed decisions and simulates its schedule impact.
+      inputs:
+        commitmentId: { title: Commitment, type: string, required: true, description: Commitment id from investigate-risk }
+        optionJson:   { title: Option,     type: string, required: true, description: "JSON: {type, actionType, component, audience, timing, securityReviewStatus, approvals, fromKey, toKey, issueKey, newDate}" }
+    - key: submit-recovery-proposal
+      name: Submit recovery proposal
+      function: act-submit
+      actionVerb: CREATE
+      description: Stores an evaluated, feasible option for human approval in the Kept panel.
+      inputs:
+        commitmentId: { title: Commitment,  type: string, required: true, description: Commitment id }
+        optionJson:   { title: Option,      type: string, required: true, description: The same option JSON that was evaluated }
+    - key: execute-approved-recovery
+      name: Execute approved recovery
+      function: act-execute
+      actionVerb: UPDATE
+      description: Executes a recovery a person already approved in the Kept panel. Fails without a valid approval.
+      inputs:
+        executionId: { title: Execution id, type: string, required: true, description: Single-use id shown in the panel after approval }
   function:
     - { key: panel-resolver,  handler: resolvers/panel.handler }
     - { key: inbox-resolver,  handler: resolvers/inbox.handler }
