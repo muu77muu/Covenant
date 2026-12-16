@@ -33,7 +33,7 @@ function evalRule(rule, action) {
 export function evaluateAction(action, decisions) {
   const rules = decisions
     .filter((d) => d.status === 'active' && d.confirmation === 'confirmed')
-    .flatMap((d) => d.rules.map((r) => ({ ...r, decisionId: d.id, revision: d.revision })))
+    .flatMap((d) => (d.rules ?? []).map((r) => ({ ...r, decisionId: d.id, revision: d.revision })))
     .filter((r) => r.actionType === action.actionType);
 
   const ruleResults = [];

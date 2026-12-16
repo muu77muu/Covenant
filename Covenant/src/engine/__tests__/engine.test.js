@@ -48,3 +48,20 @@ describe('dependencies', () => {
     expect(downstream('A', '2026-12-19', g)).toHaveLength(1);
   });
 });
+describe('option parsing and simulation', () => {
+  it('rejects an option without the fields its type needs', async () => {
+    const { parseOption } = await import('../../actions/core.js');
+    expect(() => parseOption('{"type":"RESCHEDULE"}')).toThrow(/newDate/);
+  });
+  it('decoupling a blocked task removes its downstream delay', async () => {
+    const { simulate } = await import('../simulate.js');
+    const g = { 'PAY-1': { blocks: ['MOB-1'] }, 'MOB-1': { dueDate: '2026-12-18', remainingDays: 2, blocks: [] } };
+    const r = simulate({ type: 'DECOUPLE', fromKey: 'PAY-1', toKey: 'MOB-1' }, { deliverableIssueKey: 'PAY-1' },
+      g, '2026-12-19', '2026-12-10');
+    expect(r.improved).toBe(true);
+    expect(g['PAY-1'].blocks).toEqual(['MOB-1']);   // the real graph is not mutated
+  });
+  it('decisions without rules are tolerated', () => {
+    expect(evaluateAction({ actionType: 'X' }, [dec('D', undefined)]).result).toBe('NOT_APPLICABLE');
+  });
+});

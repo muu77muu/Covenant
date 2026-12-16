@@ -4,6 +4,7 @@ import { buildGraph } from '../adapters/jira.js';
 import { evaluateOptionCore } from '../actions/core.js';
 import { workStateHash, decisionRevs } from './approve.js';
 import { runStage } from './stages.js';
+import { userCanEdit } from '../adapters/permissions.js';
 
 const STAGES = ['createTask', 'linkTask', 'comment', 'updateCommitment', 'reevaluate'];
 
@@ -16,8 +17,17 @@ export async function executeApproved(executionId, accountId) {
   const a = await getApprovalByExecutionId(executionId);
   if (!a) return { error: 'unknown execution id' };
   const iv = await getIntervention(a.interventionId);
+  if (!iv) return { error: 'unknown intervention' };
   if (iv.status === 'done') return { result: 'already executed', stages: iv.stages };   // replay-safe
+  if (a.used) return { error: 'execution id already used' };                            // single-use
   const c = await getCommitment(iv.commitmentId);
+  if (!c) return { error: 'commitment no longer exists' };
+
+  // Knowing the execution id is not enough: whoever triggers execution must themselves be able
+  // to edit the deliverable (checked as the user, so Jira's own permissions apply).
+  if (!accountId || !(await userCanEdit(c.deliverableIssueKey))) {
+    return { error: `no edit permission on ${c.deliverableIssueKey}` };
+  }
 
   // Pre-flight checks run only on the FIRST attempt. A resumed run has already changed Jira
   // (task, links), so re-hashing the work state would wrongly expire a valid approval.

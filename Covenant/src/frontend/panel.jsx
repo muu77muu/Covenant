@@ -1,0 +1,139 @@
+import React, { useEffect, useState } from 'react';
+import ForgeReconciler, {
+  Box, Button, ButtonGroup, DatePicker, Heading, Inline, Lozenge, SectionMessage, Spinner, Stack, Strong, Text,
+} from '@forge/react';
+import { invoke } from '@forge/bridge';
+
+// "Covenant" issue panel: shows the commitments and decisions that govern this issue, lets the owner
+// update their forecast, lets the owner / a project admin confirm proposals, and lets someone with
+// edit rights approve a recovery proposal (which yields the execution id for the Rovo agent).
+
+const RISK = {
+  at_risk:  { label: 'At risk',  appearance: 'removed' },
+  on_track: { label: 'On track', appearance: 'success' },
+  unknown:  { label: 'Unknown',  appearance: 'default' },
+};
+
+const RiskLozenge = ({ risk }) => {
+  const r = RISK[risk] ?? RISK.unknown;
+  return <Lozenge appearance={r.appearance}>{r.label}</Lozenge>;
+};
+
+const Interventions = ({ items, onAction }) => (
+  <Stack space="space.100">
+    {items.map((iv) => (
+      <Box key={iv.id} padding="space.100" xcss={{ backgroundColor: 'color.background.neutral', borderRadius: 'border.radius' }}>
+        <Stack space="space.050">
+          <Inline space="space.100" alignBlock="center">
+            <Strong>{iv.change?.type}</Strong>
+            <Lozenge appearance={iv.status === 'done' ? 'success' : iv.status === 'proposed' ? 'new' : 'default'}>
+              {iv.status}
+            </Lozenge>
+          </Inline>
+          <Text>Compliance: {iv.evaluation?.compliance?.result ?? 'n/a'}
+            {iv.evaluation?.requiresRenegotiation ? ' · needs renegotiation with the recipient team' : ''}</Text>
+          {iv.status === 'approved' && <Text>Execution id: <Strong>{iv.executionId}</Strong> (give this to the Covenant agent)</Text>}
+          {iv.reason && <Text>Reason: {iv.reason}</Text>}
+          {iv.status === 'proposed' && (
+            <ButtonGroup>
+              <Button appearance="primary" onClick={() => onAction('approve', { interventionId: iv.id })}>Approve</Button>
+              <Button onClick={() => onAction('rejectProposal', { interventionId: iv.id })}>Reject</Button>
+            </ButtonGroup>
+          )}
+        </Stack>
+      </Box>
+    ))}
+  </Stack>
+);
+
+const Commitment = ({ c, me, onAction }) => {
+  const [forecast, setForecast] = useState(c.forecastDate ?? '');
+  if (c.restricted) {
+    return <SectionMessage appearance="warning"><Text>A commitment on this issue comes from a source you cannot view.</Text></SectionMessage>;
+  }
+  return (
+    <Box padding="space.150" xcss={{ borderColor: 'color.border', borderWidth: 'border.width', borderStyle: 'solid', borderRadius: 'border.radius' }}>
+      <Stack space="space.100">
+        <Inline space="space.100" alignBlock="center">
+          <RiskLozenge risk={c.risk} />
+          <Lozenge appearance={c.confirmation === 'confirmed' ? 'success' : 'moved'}>{c.confirmation}</Lozenge>
+          {c.lifecycle && c.lifecycle !== 'open' && <Lozenge>{c.lifecycle}</Lozenge>}
+        </Inline>
+        <Text>{c.statement}</Text>
+        <Text>To <Strong>{c.recipientTeam ?? 'unspecified team'}</Strong> by <Strong>{c.committedDate}</Strong>
+          {c.forecast ? ` · forecast ${c.forecast.date} (${c.forecast.source})` : ''}</Text>
+        {(c.riskReasons ?? []).length > 0 && <Text>Reasons: {c.riskReasons.join(', ')}</Text>}
+        {(c.impact ?? []).filter((i) => i.days).map((i) => (
+          <Text key={i.issueKey}>{i.issueKey}: {i.days} day(s) late ({i.kind})</Text>
+        ))}
+        {c.renegotiationPending && <SectionMessage appearance="warning"><Text>An approved recovery changes the deliverable date: renegotiate with {c.recipientTeam}.</Text></SectionMessage>}
+
+        {c.confirmation !== 'confirmed' && (
+          <Button appearance="primary" onClick={() => onAction('confirmRecord', { id: c.id, type: 'commitment' })}>Confirm commitment</Button>
+        )}
+        {c.ownerId === me && (
+          <Inline space="space.100" alignBlock="end">
+            <DatePicker value={forecast} onChange={setForecast} />
+            <Button isDisabled={!forecast} onClick={() => onAction('setForecast', { id: c.id, date: forecast })}>Update my forecast</Button>
+          </Inline>
+        )}
+        {(c.interventions ?? []).length > 0 && (
+          <Stack space="space.100">
+            <Heading as="h4">Recovery proposals</Heading>
+            <Interventions items={c.interventions} onAction={onAction} />
+          </Stack>
+        )}
+      </Stack>
+    </Box>
+  );
+};
+
+const App = () => {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = () => invoke('getPanel').then(setData).catch((e) => setError(String(e)));
+  useEffect(() => { load(); }, []);
+
+  // Runs a resolver, shows any error it returns, then reloads the panel.
+  const onAction = async (name, payload) => {
+    setBusy(true); setError(null);
+    try {
+      const r = await invoke(name, payload);
+      if (r?.error) setError(r.error);
+      await load();
+    } catch (e) { setError(String(e)); }
+    setBusy(false);
+  };
+
+  if (!data && !error) return <Spinner label="Loading commitments" />;
+  return (
+    <Stack space="space.200">
+      {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
+      {busy && <Spinner size="small" label="Working" />}
+      {data && data.commitments.length === 0 && (
+        <Text>No commitments are tracked on this issue. Ask the Covenant agent to capture one from a comment.</Text>
+      )}
+      {data?.commitments.map((c) => <Commitment key={c.id} c={c} me={data.accountId} onAction={onAction} />)}
+      {data?.decisions.length > 0 && (
+        <Stack space="space.100">
+          <Heading as="h4">Project decisions</Heading>
+          {data.decisions.map((d) => d.restricted
+            ? <Text key={d.id}>A decision from a source you cannot view.</Text>
+            : (
+              <Inline key={d.id} space="space.100" alignBlock="center" shouldWrap>
+                <Lozenge appearance={d.confirmation === 'confirmed' ? 'success' : 'moved'}>{d.confirmation}</Lozenge>
+                <Text>{d.statement || d.id}</Text>
+                {d.confirmation !== 'confirmed' && (
+                  <Button spacing="compact" onClick={() => onAction('confirmRecord', { id: d.id, type: 'decision' })}>Confirm</Button>
+                )}
+              </Inline>
+            ))}
+        </Stack>
+      )}
+    </Stack>
+  );
+};
+
+ForgeReconciler.render(<React.StrictMode><App /></React.StrictMode>);

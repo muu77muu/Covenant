@@ -1,12 +1,28 @@
 import Resolver from '@forge/resolver';
-import { recordsForIssue, getCommitment, putCommitment, activeDecisions } from '../adapters/store.js';
+import {
+  recordsForIssue, getCommitment, putCommitment, activeDecisions, getDecision, putDecision,
+  interventionsForCommitment, getIntervention, putIntervention,
+} from '../adapters/store.js';
 import { reevaluate } from '../triggers/evaluate.js';
-import { redact } from '../adapters/permissions.js';
+import { redact, canConfirm } from '../adapters/permissions.js';
 import { evaluateOptionCore, submitProposalCore } from '../actions/core.js';
 import { approve } from '../execution/approve.js';
 
+// Backend for the "Covenant" issue panel (src/frontend/panel.jsx).
+// Resolvers run as the app, so every mutating call checks the user's authority explicitly.
+
 const resolver = new Resolver();
-const STALE_MS = 60 * 60 * 1000;
+const STALE_MS = 60 * 60 * 1000;   // re-evaluate on view if the stored result is older than an hour
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Loads a commitment and makes sure it belongs to the issue the panel is open on, so a user
+// cannot act on arbitrary commitment ids from another project.
+async function commitmentOnIssue(id, context) {
+  const c = await getCommitment(id);
+  const issueKey = context.extension.issue.key;
+  if (!c || (c.deliverableIssueKey !== issueKey && !(c.dependentIssueKeys ?? []).includes(issueKey))) return null;
+  return c;
+}
 
 resolver.define('getPanel', async ({ context }) => {
   const issueKey = context.extension.issue.key;
@@ -14,32 +30,76 @@ resolver.define('getPanel', async ({ context }) => {
   const commitments = [];
   for (const ref of refs) {
     let c = await getCommitment(ref.recordId);
-    if (!c.lastEvaluatedAt || Date.now() - Date.parse(c.lastEvaluatedAt) > STALE_MS) c = await reevaluate(c.id);
-    commitments.push(c);
+    if (!c) continue;                                              // dangling reference
+    if (!c.lastEvaluatedAt || Date.now() - Date.parse(c.lastEvaluatedAt) > STALE_MS) c = (await reevaluate(c.id)) ?? c;
+    commitments.push({ ...c, interventions: await interventionsForCommitment(c.id) });
   }
   const decisions = await activeDecisions(context.extension.project.key);
-  return { commitments: await redact(commitments), decisions: await redact(decisions) };
+  return {
+    issueKey, accountId: context.accountId,
+    commitments: await redact(commitments),
+    decisions: await redact(decisions),
+  };
 });
 
+// Confirms a proposed commitment or decision. Only confirmed records are authoritative.
 resolver.define('confirmRecord', async ({ payload, context }) => {
-  const c = await getCommitment(payload.id);
-  // owner or delegated program manager only (role list kept in app settings)
-  if (!(await canConfirm(context.accountId, c))) return { error: 'not_authorized' };
-  Object.assign(c, { confirmation: 'confirmed', confirmedBy: context.accountId,
-    confirmedAt: new Date().toISOString(), authority: c.ownerId === context.accountId ? 'owner' : 'delegate' });
-  await putCommitment(c);
-  return reevaluate(c.id);
+  const isDecision = payload.type === 'decision';
+  const record = isDecision ? await getDecision(payload.id) : await commitmentOnIssue(payload.id, context);
+  if (!record) return { error: 'not_found' };
+  if (isDecision && record.projectKey !== context.extension.project.key) return { error: 'not_found' };
+  // owner, or a project administrator acting as delegate
+  if (!(await canConfirm(context.accountId, record))) return { error: 'not_authorized' };
+  Object.assign(record, { confirmation: 'confirmed', confirmedBy: context.accountId,
+    confirmedAt: new Date().toISOString(), authority: record.ownerId === context.accountId ? 'owner' : 'delegate' });
+  if (isDecision) {
+    record.revision = (record.revision ?? 0) + 1;   // a change in revision invalidates outstanding approvals
+    await putDecision(record);
+    return { ok: true };
+  }
+  await putCommitment(record);
+  return reevaluate(record.id);
 });
 
 resolver.define('setForecast', async ({ payload, context }) => {
-  const c = await getCommitment(payload.id);
+  const c = await commitmentOnIssue(payload.id, context);
+  if (!c) return { error: 'not_found' };
   if (c.ownerId !== context.accountId) return { error: 'owner_only' };
+  if (!ISO_DATE.test(payload.date ?? '')) return { error: 'date must be YYYY-MM-DD' };
   Object.assign(c, { forecastDate: payload.date, forecastSource: 'owner', forecastUpdatedAt: new Date().toISOString() });
   await putCommitment(c);
   return reevaluate(c.id);
 });
 
-resolver.define('evaluateOption', ({ payload, context }) => evaluateOptionCore(payload, context.accountId));
-resolver.define('approve', ({ payload, context }) => approve(payload.interventionId, context.accountId));
+// Errors are returned rather than thrown so the panel can show them.
+const safe = (fn) => async (req) => {
+  try { return await fn(req); } catch (e) { return { error: String(e.message ?? e) }; }
+};
+
+resolver.define('evaluateOption', safe(async ({ payload, context }) => {
+  if (!(await commitmentOnIssue(payload.commitmentId, context))) return { error: 'not_found' };
+  return evaluateOptionCore(payload, context.accountId);
+}));
+
+resolver.define('submitProposal', safe(async ({ payload, context }) => {
+  if (!(await commitmentOnIssue(payload.commitmentId, context))) return { error: 'not_found' };
+  return submitProposalCore(payload, context.accountId);
+}));
+
+resolver.define('approve', safe(async ({ payload, context }) => {
+  const iv = await getIntervention(payload.interventionId);
+  if (!iv || !(await commitmentOnIssue(iv.commitmentId, context))) return { error: 'not_found' };
+  return approve(payload.interventionId, context.accountId);   // approve() checks edit permission
+}));
+
+resolver.define('rejectProposal', safe(async ({ payload, context }) => {
+  const iv = await getIntervention(payload.interventionId);
+  const c = iv && (await commitmentOnIssue(iv.commitmentId, context));
+  if (!c) return { error: 'not_found' };
+  if (iv.status !== 'proposed') return { error: `intervention is ${iv.status}` };
+  if (!(await canConfirm(context.accountId, c))) return { error: 'not_authorized' };
+  await putIntervention({ ...iv, status: 'rejected', rejectedBy: context.accountId, rejectedAt: new Date().toISOString() });
+  return { ok: true };
+}));
 
 export const handler = resolver.getDefinitions();

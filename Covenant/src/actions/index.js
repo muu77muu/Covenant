@@ -2,8 +2,10 @@ import { evaluateOptionCore, submitProposalCore } from './core.js';
 import { investigateCore, captureCore } from './investigate.js';
 import { executeApproved } from '../execution/execute.js';
 
+// Rovo action handlers are plain Forge functions: the inputs arrive in `payload` and the calling
+// user is in the second argument's `principal` (unlike resolvers, which get `context.accountId`).
 const safe = (fn) => async (payload, context) => {
-  try { return await fn(payload, context.accountId); }
+  try { return await fn(payload, context?.principal?.accountId); }
   catch (e) { return { error: String(e.message ?? e) }; }   // the agent sees a readable error, not a crash
 };
 

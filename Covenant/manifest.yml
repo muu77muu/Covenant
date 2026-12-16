@@ -1,19 +1,19 @@
 modules:
   jira:issuePanel:
-    - key: kept-panel
+    - key: covenant-panel
       resource: panel
       resolver: { function: panel-resolver }
       render: native
-      title: Kept
+      title: Covenant
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
   jira:projectPage:
-    - key: kept-inbox
+    - key: covenant-inbox
       resource: inbox
       resolver: { function: inbox-resolver }
       render: native
-      title: Kept commitments
+      title: Covenant commitments
   trigger:
-    - key: kept-on-issue-event
+    - key: covenant-on-issue-event
       function: on-issue-event
       events:
         - avi:jira:created:issue
@@ -21,70 +21,156 @@ modules:
         - avi:jira:commented:issue
         - avi:jira:created:issuelink
         - avi:jira:deleted:issuelink
-  scheduledTrigger:            # P1
-    - key: kept-daily
+      # Ignore events caused by this app's own writes (e.g. the risk comment it posts),
+      # otherwise every notification would trigger another evaluation.
+      filter:
+        ignoreSelf: true
+  scheduledTrigger:
+    # P1
+    - key: covenant-daily
       function: daily
       interval: day
   rovo:agent:
-    - key: kept-agent
-      name: Kept Delivery Assurance      # max 30 characters
-      description: Investigates delivery risk and finds recovery options that respect confirmed decisions
+    - key: covenant-agent
+      name: Covenant Delivery Assurance # max 30 characters
+      description: Investigates delivery risk and finds recovery options that respect
+        confirmed decisions
       prompt: resource:agent-prompt;prompt.md
       conversationStarters:
         - What commitments are at risk in this project?
         - Investigate the risk on this issue
         - Capture this comment as a commitment
-      actions: [capture-agreement, investigate-risk, evaluate-recovery-option, submit-recovery-proposal, execute-approved-recovery]
+      actions:
+        [
+          capture-agreement,
+          investigate-risk,
+          evaluate-recovery-option,
+          submit-recovery-proposal,
+          execute-approved-recovery
+        ]
   action:
     - key: investigate-risk
       name: Investigate risk
       function: act-investigate
       actionVerb: GET
-      description: Returns risk state, reasons, affected work and governing decisions for a Jira issue or commitment.
+      description: Returns risk state, reasons, affected work and governing decisions
+        for a Jira issue or commitment.
       inputs:
-        issueKey: { title: Issue key, type: string, required: true, description: The Jira issue to investigate }
+        issueKey:
+          {
+            title: Issue key,
+            type: string,
+            required: true,
+            description: The Jira issue to investigate
+          }
     - key: capture-agreement
       name: Capture agreement
       function: act-capture
       actionVerb: CREATE
-      description: Proposes a commitment or decision from a Jira comment. Nothing is authoritative until a person confirms it in the Kept panel.
+      description: Proposes a commitment or decision from a Jira comment. Nothing is
+        authoritative until a person confirms it in the Covenant panel.
       inputs:
-        issueKey:      { title: Issue key,  type: string, required: true,  description: Issue holding the source comment }
-        commentId:     { title: Comment id, type: string, required: false, description: Source comment id }
-        classification: { title: Class,      type: string, required: true,  description: commitment | decision | tentative_estimate | renegotiation | fulfilment_signal | not_agreement }
-        proposalJson:  { title: Proposal,   type: string, required: false, description: "JSON with statement, recipientTeam, committedDate, or rules[] for decisions" }
+        issueKey:
+          {
+            title: Issue key,
+            type: string,
+            required: true,
+            description: Issue holding the source comment
+          }
+        commentId:
+          {
+            title: Comment id,
+            type: string,
+            required: false,
+            description: Source comment id
+          }
+        classification:
+          {
+            title: Class,
+            type: string,
+            required: true,
+            description: commitment | decision | tentative_estimate | renegotiation |
+              fulfilment_signal | not_agreement
+          }
+        proposalJson:
+          {
+            title: Proposal,
+            type: string,
+            required: false,
+            description: "JSON with statement, recipientTeam, committedDate, or rules[] for
+              decisions"
+          }
     - key: evaluate-recovery-option
       name: Evaluate recovery option
       function: act-evaluate
       actionVerb: GET
-      description: Checks a structured recovery option against confirmed decisions and simulates its schedule impact.
+      description: Checks a structured recovery option against confirmed decisions and
+        simulates its schedule impact.
       inputs:
-        commitmentId: { title: Commitment, type: string, required: true, description: Commitment id from investigate-risk }
-        optionJson:   { title: Option,     type: string, required: true, description: "JSON: {type, actionType, component, audience, timing, securityReviewStatus, approvals, fromKey, toKey, issueKey, newDate}" }
+        commitmentId:
+          {
+            title: Commitment,
+            type: string,
+            required: true,
+            description: Commitment id from investigate-risk
+          }
+        optionJson:
+          {
+            title: Option,
+            type: string,
+            required: true,
+            description: "JSON: {type, actionType, component, audience, timing,
+              securityReviewStatus, approvals, fromKey, toKey, issueKey,
+              newDate}"
+          }
     - key: submit-recovery-proposal
       name: Submit recovery proposal
       function: act-submit
       actionVerb: CREATE
-      description: Stores an evaluated, feasible option for human approval in the Kept panel.
+      description: Stores an evaluated, feasible option for human approval in the Covenant
+        panel.
       inputs:
-        commitmentId: { title: Commitment,  type: string, required: true, description: Commitment id }
-        optionJson:   { title: Option,      type: string, required: true, description: The same option JSON that was evaluated }
+        commitmentId:
+          {
+            title: Commitment,
+            type: string,
+            required: true,
+            description: Commitment id
+          }
+        optionJson:
+          {
+            title: Option,
+            type: string,
+            required: true,
+            description: The same option JSON that was evaluated
+          }
     - key: execute-approved-recovery
       name: Execute approved recovery
       function: act-execute
       actionVerb: UPDATE
-      description: Executes a recovery a person already approved in the Kept panel. Fails without a valid approval.
+      description: Executes a recovery a person already approved in the Covenant panel.
+        Fails without a valid approval.
       inputs:
-        executionId: { title: Execution id, type: string, required: true, description: Single-use id shown in the panel after approval }
+        executionId:
+          {
+            title: Execution id,
+            type: string,
+            required: true,
+            description: Single-use id shown in the panel after approval
+          }
   function:
-    - { key: panel-resolver,  handler: resolvers/panel.handler }
-    - { key: inbox-resolver,  handler: resolvers/inbox.handler }
-    - { key: on-issue-event,  handler: triggers/onIssueEvent.handler }
-    - { key: daily,           handler: triggers/daily.handler }
+    - { key: panel-resolver, handler: resolvers/panel.handler }
+    - { key: inbox-resolver, handler: resolvers/inbox.handler }
+    - { key: on-issue-event, handler: triggers/onIssueEvent.handler }
+    - { key: daily, handler: triggers/daily.handler }
     - { key: act-investigate, handler: actions/index.investigate }
+    - { key: act-capture, handler: actions/index.capture }
+    - { key: act-evaluate, handler: actions/index.evaluate }
+    - { key: act-submit, handler: actions/index.submit }
+    - { key: act-execute, handler: actions/index.execute }
 resources:
-  - { key: panel,  path: src/frontend/panel.jsx }
-  - { key: inbox,  path: src/frontend/inbox.jsx }
+  - { key: panel, path: src/frontend/panel.jsx }
+  - { key: inbox, path: src/frontend/inbox.jsx }
   - { key: agent-prompt, path: prompts }
 permissions:
   scopes:
@@ -93,53 +179,80 @@ permissions:
     - read:jira-user
     - storage:app
 app:
-  id: ari:cloud:ecosystem::app/<your-app-id>
-  runtime: { name: nodejs22.x }
+  id: ari:cloud:ecosystem::app/21f32f46-f29e-43a9-912d-1a9b690342ae
+  runtime:
+    name: nodejs22.x
   storage:
     entities:
       - name: commitment
         attributes:
-          projectKey:   { type: string }
-          risk:         { type: string }   # on_track | at_risk | unknown
-          confirmation: { type: string }
-          lifecycle:    { type: string }
-          criticality:  { type: string }
-          committedDate:{ type: string }   # ISO date
-          doc:          { type: any }      # full record (dates, owners, evidence, history)
+          projectKey:
+            type: string
+          risk:
+            type: string
+          confirmation:
+            type: string
+          lifecycle:
+            type: string
+          criticality:
+            type: string
+          committedDate:
+            type: string
+          doc:
+            type: any
         indexes:
           - name: by-project-risk
-            partition: [projectKey]
-            range: [risk]
+            partition:
+              - projectKey
+            range:
+              - risk
       - name: decision
         attributes:
-          projectKey: { type: string }
-          status:     { type: string }     # active | superseded | reversed
-          doc:        { type: any }        # statement, evidence, rules[]
+          projectKey:
+            type: string
+          status:
+            type: string
+          doc:
+            type: any
         indexes:
           - name: by-project-status
-            partition: [projectKey]
-            range: [status]
+            partition:
+              - projectKey
+            range:
+              - status
       - name: issueref
         attributes:
-          issueKey:   { type: string }
-          recordId:   { type: string }
-          recordType: { type: string }
+          issueKey:
+            type: string
+          recordId:
+            type: string
+          recordType:
+            type: string
         indexes:
           - name: by-issue
-            partition: [issueKey]
-            range: [recordType]
+            partition:
+              - issueKey
+            range:
+              - recordType
       - name: intervention
         attributes:
-          commitmentId: { type: string }
-          status:       { type: string }
-          doc:          { type: any }      # change, evaluation snapshot, stages[]
+          commitmentId:
+            type: string
+          status:
+            type: string
+          doc:
+            type: any
         indexes:
           - name: by-commitment
-            partition: [commitmentId]
-            range: [status]
+            partition:
+              - commitmentId
+            range:
+              - status
       - name: approval
         attributes:
-          executionId: { type: string }
-          doc:         { type: any }
+          executionId:
+            type: string
+          doc:
+            type: any
         indexes:
           - executionId
