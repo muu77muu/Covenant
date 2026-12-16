@@ -56,7 +56,8 @@ modules:
       function: act-investigate
       actionVerb: GET
       description: Returns risk state, reasons, affected work and governing decisions
-        for a Jira issue or commitment.
+        for a Jira issue, plus Teamwork Graph context for each deliverable (owning
+        team and linked branches, commits and builds).
       inputs:
         issueKey:
           {
@@ -180,6 +181,12 @@ permissions:
     - write:jira-work
     - read:jira-user
     - storage:app
+    # Teamwork Graph (read-only, queried as the user): owning team and linked code activity
+    - read:graph:issue:jira
+    - read:graph:team:atlassian
+    - read:graph:branch:external
+    - read:graph:commit:external
+    - read:graph:build:external
 app:
   id: ari:cloud:ecosystem::app/21f32f46-f29e-43a9-912d-1a9b690342ae
   runtime:

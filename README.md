@@ -3,11 +3,12 @@
 **Covenant is an Atlassian Forge app for Jira.** It keeps track of the promises one team makes to
 another ("Payments will deliver the Payment API to the Mobile team by the 12th") and the decisions that
 limit how work may be done ("payments changes reach customers only after security review"). It
-follows Jira dependency links to warn when a commitment is at risk. A **Rovo agent** then looks for
+follows Jira dependency links to warn when a commitment is at risk, and reads **Atlassian's Teamwork
+Graph** to show which team owns the work and whether any code is actually moving on it. A **Rovo agent** then looks for
 a recovery plan that does not break any confirmed decision, and a person approves it before anything
 changes in Jira.
 
->**Category:** Apps for Software Teams ---
+> **Category:** Apps for Software Teams · **Bonus prizes:** Best Agents (Rovo), Best app with Teamwork Graph integration
 
 ## The problem
 
@@ -31,7 +32,7 @@ real dependency chain and only proposes recoveries that pass the team's own rule
 | **Capture** | The Rovo agent reads a Jira comment and classifies it as a commitment, a decision, a tentative estimate or not an agreement. Commitments and decisions are saved as *proposals*. |
 | **Confirm** | The owner or a project admin confirms each proposal in the issue panel. Covenant ignores unconfirmed records, so the AI can never create an obligation on its own. |
 | **Monitor** | Covenant follows "Blocks" links up to 3 hops to see how a late issue delays the work that depends on it. It re-checks risk on every issue or link change and once a day, and posts a Jira comment when a commitment becomes at risk. |
-| **Investigate** | Ask the agent "why is this at risk?". It explains the forecast, the slip, the downstream issues that become late and the decisions that apply. |
+| **Investigate** | Ask the agent "why is this at risk?". It explains the forecast, the slip, the downstream issues that become late and the decisions that apply. Teamwork Graph adds the owning team and the branches, commits and builds linked to the deliverable, so "due in 2 days, no code linked yet" shows up as evidence. |
 | **Recover** | The agent tries up to 4 recovery options (reschedule, decouple with mocks, request approval, reduce scope, release). A rules engine checks each option against the confirmed decisions, and a simulation checks whether it actually reduces lateness. Only options that pass both checks can be proposed. |
 | **Approve and execute** | A person with edit rights approves the proposal in the panel. Execution creates a linked follow-up task and a comment, and records the change on the commitment. It never moves the committed date: that needs the recipient team's agreement. |
 
@@ -52,7 +53,8 @@ happen next*. Covenant maps onto that directly:
 
 | Codegeist theme | In Covenant |
 |---|---|
-| Who's doing what | Commitments with an owner, a recipient team, a deliverable issue and a date |
+| Who's doing what | Commitments with an owner, a recipient team, a deliverable issue and a date; the owning Atlassian team from Teamwork Graph |
+| Is the work actually moving | Branches, commits and builds linked to the deliverable, read from Teamwork Graph (GitHub, Bitbucket, GitLab and other connected tools) |
 | What's already been decided | Confirmed decisions, stored as rules the engine can check |
 | What needs to happen next | Risk with reasons, affected downstream work, and recovery plans that pass the team's rules |
 | Turning data into a decision that moves work | Agent proposes → person approves → Jira task, link and comment are created |
@@ -60,7 +62,7 @@ happen next*. Covenant maps onto that directly:
 ## How it meets the technology requirement
 
 Covenant is built only on **Forge** (UI Kit, Node.js 22 runtime, Forge storage) and integrates with
-**Jira** and **Rovo**:
+**Jira**, **Rovo** and **Teamwork Graph**:
 
 | Forge module | Purpose |
 |---|---|
@@ -71,19 +73,36 @@ Covenant is built only on **Forge** (UI Kit, Node.js 22 runtime, Forge storage) 
 | `trigger` | Re-evaluates risk on Jira issue, comment and issue-link events |
 | `scheduledTrigger` | Daily re-evaluation (deadlines passing, forecasts going stale) |
 | Forge custom entities (KVS) | Commitments, decisions, proposals and approvals |
+| Teamwork Graph API (`requestTeamworkGraph`) | Two persisted Cypher queries per deliverable: owning team, linked code activity |
 
 Jira REST APIs used: issues, comments, issue links, JQL search, `mypermissions`.
-Scopes: `read:jira-work`, `write:jira-work`, `read:jira-user`, `storage:app`.
+Scopes: `read:jira-work`, `write:jira-work`, `read:jira-user`, `storage:app`, plus read-only Teamwork
+Graph scopes `read:graph:issue:jira`, `read:graph:team:atlassian`, `read:graph:branch:external`,
+`read:graph:commit:external`, `read:graph:build:external`.
 
 **Bonus: Best Agents.** The app ships a `rovo:agent` module (the bonus requirement) with five
 `action` modules that it calls as tools.
 
-Not entered (yet): Teamwork Graph, MCP and Marketplace bonuses. Covenant reads dependency context
-through the Jira REST API, not the Teamwork Graph API.
+**Bonus: Teamwork Graph integration.** Covenant consumes the Teamwork Graph API
+([src/adapters/teamworkGraph.js](Covenant/src/adapters/teamworkGraph.js)):
+
+| Query ([Covenant/twg/](Covenant/twg/)) | Cypher relationship | Used for |
+|---|---|---|
+| `owning-teams.cypher` | `atlassian_team_assigned_jira_work_item` | Names the team that owns the deliverable: who the agent says to talk to |
+| `delivery-activity.cypher` | `jira_work_item_links_external_branch` / `_commit` / `_build` | Counts linked code work; "no code linked" is surfaced as extra risk evidence |
+
+The results appear in the issue panel and in the `investigate-risk` action the agent calls. Queries run
+**as the user** (Teamwork Graph does not allow app calls), so results are permission-filtered for that
+person. For the same reason the graph is never an input to the risk model, which also runs in
+background triggers: it is evidence shown beside the risk. If the query keys are not set, Covenant
+reports "not configured" and keeps working.
+
+Not entered: MCP and Marketplace bonuses.
 
 ## Try it (judges)
 
-1. **Install:** `<INSTALLATION LINK — add before submitting>` and install it into a Jira Cloud site with Rovo enabled.
+1. **Install:** `<INSTALLATION_LINK>` and install it into a Jira Cloud site with Rovo enabled.
+   Approve the Teamwork Graph scopes when asked.
 2. Open any Jira software project you administer and choose **Covenant cross-team commitments** in the
    project sidebar.
 3. Click **Load demo data**. This creates three linked issues:
@@ -103,19 +122,59 @@ through the Jira REST API, not the Teamwork Graph API.
 6. Back in the panel, **Approve** the proposal and copy the execution id. Ask the agent to "execute
    approved recovery <id>". Covenant creates a linked `Covenant recovery:` task and a comment, then
    re-evaluates the commitment.
+7. **Teamwork Graph:** in the panel, the commitment shows a *Teamwork Graph* block with the owning team
+   and linked code activity. To see real values, assign the Payment API issue to an Atlassian team and
+   link a branch or commit from a connected repository (mention the issue key in a branch name or
+   commit message). With no code linked, the panel shows *No linked code activity yet* and the agent
+   cites it as risk evidence.
 
-Demo video: `<YouTube link — add before submitting>`
+Demo video: `<YOUTUBE_DEMO_LINK>`
+
+## Submission placeholders
+
+Replace these before submitting:
+
+| Placeholder | Where | What to put |
+|---|---|---|
+| `<INSTALLATION_LINK>` | README, "Try it" | Link from the Developer Console → your app → Distribution → Share |
+| `<YOUTUBE_DEMO_LINK>` | README, "Try it" | Public YouTube video, under 5 minutes |
+| `<TWG_TEAMS_QUERY_KEY>` | `Covenant/.env` | `queryKey` returned when registering `twg/owning-teams.cypher` |
+| `<TWG_ACTIVITY_QUERY_KEY>` | `Covenant/.env` | `queryKey` returned when registering `twg/delivery-activity.cypher` |
+| `<YOUR_SITE>` | README, "Develop" | Your Jira Cloud site name, e.g. `my-team` for my-team.atlassian.net |
 
 ## Develop
 
 ```bash
 cd Covenant
 npm install
-npm test               # rules engine, dependency and risk tests (vitest)
+npm test               # rules engine, dependency, risk and Teamwork Graph adapter tests (vitest)
 forge lint
-forge deploy --non-interactive -e development
-forge install --non-interactive --site <your-site>.atlassian.net --product jira -e development
+forge deploy --non-interactive -e development --approve MAJOR_VERSION_RULE   # scopes changed → major version
+forge install --non-interactive --site <YOUR_SITE>.atlassian.net --product jira -e development
+# already installed? add --upgrade to the install command so the site grants the new scopes
 ```
+
+### Set up Teamwork Graph (once per app)
+
+Teamwork Graph only runs queries registered against your app ahead of time.
+
+1. Open [TWG Labs query builder](https://teamwork-graph.atlassian.com/query-builder), select your site,
+   and register each file in [Covenant/twg/](Covenant/twg/) against the Covenant app (you must be an
+   app contributor). Declare one parameter: `id`, type `ARI`, required.
+2. Copy `Covenant/.env.example` to `Covenant/.env` (already done in this repo; `.env` is git-ignored)
+   and paste the two returned `queryKey` values.
+3. Push them to Forge and redeploy. Forge does not read `.env` itself; the script runs
+   `forge variables set` for each value:
+
+   ```bash
+   npm run env:push              # development; or: node scripts/forge-env.mjs push production
+   npm run deploy
+   ```
+
+   For local development, `npm run tunnel` starts `forge tunnel` with the same values exported as
+   `FORGE_USER_VAR_*`.
+
+Wait about a minute after registering before the queries can be called.
 
 Code layout (`Covenant/src`):
 
@@ -125,8 +184,10 @@ Code layout (`Covenant/src`):
 - `resolvers/`, `frontend/`: issue panel and project page (UI Kit)
 - `execution/`: approval binding and resumable, step-by-step execution
 - `triggers/`: event, daily and notification jobs
-- `adapters/`: Jira REST, permissions and storage
+- `adapters/`: Jira REST, Teamwork Graph, permissions and storage
 - `seed/`: demo scenario
+- `../twg/`: Cypher queries to register with Teamwork Graph
+- `../scripts/forge-env.mjs`: pushes `.env` to Forge variables, or starts a tunnel with them
 
 ## Limitations
 
@@ -134,3 +195,6 @@ Code layout (`Covenant/src`):
   date. Remaining work comes from the time-tracking estimate.
 - Only Jira "Blocks" links are followed, up to 3 hops.
 - Recovery execution creates a follow-up task. It does not edit due dates or scope directly.
+- Teamwork Graph context is shown only when someone views the panel or asks the agent. Background
+  jobs run as the app, and Teamwork Graph only accepts calls made as a user. Activity counts stop at
+  25 results per query (shown as `25+`).

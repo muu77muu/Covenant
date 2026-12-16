@@ -7,7 +7,8 @@
     "test": "vitest run",
     "lint": "forge lint",
     "deploy": "forge deploy --non-interactive -e development",
-    "tunnel": "forge tunnel"
+    "tunnel": "node scripts/forge-env.mjs tunnel",
+    "env:push": "node scripts/forge-env.mjs push"
   },
   "dependencies": {
     "@forge/api": "^8.6.1",

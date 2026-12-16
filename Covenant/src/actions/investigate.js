@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { recordsForIssue, getCommitment, activeDecisions, putCommitment, putDecision } from '../adapters/store.js';
 import { redact } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
+import { deliveryContext } from '../adapters/teamworkGraph.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const RULE_EFFECTS = ['PROHIBIT', 'REQUIRE', 'ALLOW_IF'];
@@ -14,8 +15,9 @@ async function userIssue(issueKey) {
   return res.json();
 }
 
-// investigate-risk: risk state, reasons, affected work and governing decisions for an issue.
-export async function investigateCore(issueKey, accountId) {
+// investigate-risk: risk state, reasons, affected work and governing decisions for an issue,
+// plus Teamwork Graph context (owning team, linked code activity) for each deliverable.
+export async function investigateCore(issueKey, accountId, cloudId) {
   if (!issueKey) throw new Error('issueKey is required');
   const issue = await userIssue(issueKey);
   const projectKey = issue.fields.project.key;
@@ -27,6 +29,14 @@ export async function investigateCore(issueKey, accountId) {
     if (c) commitments.push(c);
   }
   const decisions = await activeDecisions(projectKey);
+  const visible = await redact(commitments);
+
+  // Teamwork Graph context for each deliverable the user may see (at most 5, to bound the calls).
+  // Runs as the user, so it only returns graph data that person is allowed to see.
+  const deliverables = [...new Set(visible.filter((c) => !c.restricted).map((c) => c.deliverableIssueKey))];
+  if (!deliverables.length) deliverables.push(issueKey);
+  const teamworkGraph = await Promise.all(deliverables.slice(0, 5).map((key) =>
+    deliveryContext({ cloudId, issueKey: key, issueId: key === issueKey ? issue.id : undefined })));
 
   const view = (c) => (c.restricted ? c : {
     commitmentId: c.id, statement: c.statement, recipientTeam: c.recipientTeam,
@@ -36,9 +46,10 @@ export async function investigateCore(issueKey, accountId) {
   });
   return {
     issueKey,
-    commitments: (await redact(commitments)).map(view),
+    commitments: visible.map(view),
     governingDecisions: (await redact(decisions)).map((d) => (d.restricted ? d : {
       decisionId: d.id, revision: d.revision, statement: d.statement, confirmation: d.confirmation, rules: d.rules })),
+    teamworkGraph,
     note: commitments.length ? undefined : 'No commitments are tracked on this issue yet.',
   };
 }

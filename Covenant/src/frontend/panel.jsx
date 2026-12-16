@@ -46,6 +46,24 @@ const Interventions = ({ items, onAction }) => (
   </Stack>
 );
 
+// Teamwork Graph context for the deliverable: who owns it and whether code is moving on it.
+const TeamworkGraph = ({ twg }) => {
+  if (!twg) return null;
+  if (!twg.configured) return <Text>Teamwork Graph: not configured for this site.</Text>;
+  const teams = (twg.owningTeams ?? []).map((t) => t.name ?? t.id).join(', ');
+  const a = twg.activity;
+  return (
+    <Stack space="space.050">
+      <Heading as="h5">Teamwork Graph</Heading>
+      <Text>Owning team: <Strong>{teams || 'none linked'}</Strong></Text>
+      {a && (a.total > 0
+        ? <Text>Linked code activity: {a.branches} branch(es), {a.commits}{a.truncated ? '+' : ''} commit(s), {a.builds} build(s)</Text>
+        : <Lozenge appearance="moved">No linked code activity yet</Lozenge>)}
+      {(twg.errors ?? []).length > 0 && <Text>Some graph data could not be loaded: {twg.errors.join('; ')}</Text>}
+    </Stack>
+  );
+};
+
 const Commitment = ({ c, me, onAction }) => {
   const [forecast, setForecast] = useState(c.forecastDate ?? '');
   if (c.restricted) {
@@ -66,6 +84,7 @@ const Commitment = ({ c, me, onAction }) => {
         {(c.impact ?? []).filter((i) => i.days).map((i) => (
           <Text key={i.issueKey}>{i.issueKey}: {i.days} day(s) late ({i.kind})</Text>
         ))}
+        <TeamworkGraph twg={c.teamworkGraph} />
         {c.renegotiationPending && <SectionMessage appearance="warning"><Text>An approved recovery changes the deliverable date: renegotiate with {c.recipientTeam}.</Text></SectionMessage>}
 
         {c.confirmation !== 'confirmed' && (

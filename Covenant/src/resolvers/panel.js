@@ -7,6 +7,7 @@ import { reevaluate } from '../triggers/evaluate.js';
 import { redact, canConfirm } from '../adapters/permissions.js';
 import { evaluateOptionCore, submitProposalCore } from '../actions/core.js';
 import { approve } from '../execution/approve.js';
+import { deliveryContext, cloudIdFrom } from '../adapters/teamworkGraph.js';
 
 // Backend for the "Covenant" issue panel (src/frontend/panel.jsx).
 // Resolvers run as the app, so every mutating call checks the user's authority explicitly.
@@ -35,9 +36,19 @@ resolver.define('getPanel', async ({ context }) => {
     commitments.push({ ...c, interventions: await interventionsForCommitment(c.id) });
   }
   const decisions = await activeDecisions(context.extension.project.key);
+
+  // Teamwork Graph context (owning team, linked code activity) for each visible deliverable,
+  // fetched once per deliverable. Runs as the user, so it is permission-filtered for them.
+  const visible = await redact(commitments);
+  const cloudId = cloudIdFrom(context);
+  const twg = {};
+  for (const key of new Set(visible.filter((c) => !c.restricted).map((c) => c.deliverableIssueKey))) {
+    twg[key] = await deliveryContext({ cloudId, issueKey: key,
+      issueId: key === issueKey ? context.extension.issue.id : undefined });
+  }
   return {
     issueKey, accountId: context.accountId,
-    commitments: await redact(commitments),
+    commitments: visible.map((c) => (c.restricted ? c : { ...c, teamworkGraph: twg[c.deliverableIssueKey] })),
     decisions: await redact(decisions),
   };
 });
