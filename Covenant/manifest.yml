@@ -4,14 +4,14 @@ modules:
       resource: panel
       resolver: { function: panel-resolver }
       render: native
-      title: Covenant
+      title: Covenant commitments & decisions
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
   jira:projectPage:
     - key: covenant-inbox
       resource: inbox
       resolver: { function: inbox-resolver }
       render: native
-      title: Covenant commitments
+      title: Covenant cross-team commitments
   trigger:
     - key: covenant-on-issue-event
       function: on-issue-event
@@ -32,14 +32,16 @@ modules:
       interval: day
   rovo:agent:
     - key: covenant-agent
-      name: Covenant Delivery Assurance # max 30 characters
-      description: Investigates delivery risk and finds recovery options that respect
-        confirmed decisions
+      name: Covenant Commitments Agent # max 30 characters
+      description: Tracks promises between Jira teams, explains which are at risk
+        through issue dependencies, and proposes recovery plans that respect the
+        team's confirmed decisions. A person approves every change.
       prompt: resource:agent-prompt;prompt.md
       conversationStarters:
-        - What commitments are at risk in this project?
+        - Which commitments in this project are at risk, and why?
         - Investigate the risk on this issue
-        - Capture this comment as a commitment
+        - Capture the latest comment on this issue as a commitment
+        - Find a recovery plan that respects our decisions
       actions:
         [
           capture-agreement,

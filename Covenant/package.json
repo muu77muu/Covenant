@@ -2,7 +2,7 @@
   "name": "covenant",
   "version": "1.0.0",
   "private": true,
-  "description": "Covenant: delivery assurance for Jira (Forge app with a Rovo agent)",
+  "description": "Covenant: a Forge app for Jira that tracks cross-team commitments and decisions, flags commitments at risk through issue dependencies, and uses a Rovo agent to propose decision-compliant recovery plans for human approval",
   "scripts": {
     "test": "vitest run",
     "lint": "forge lint",
@@ -10,10 +10,10 @@
     "tunnel": "forge tunnel"
   },
   "dependencies": {
-    "@forge/api": "^8.6.0",
-    "@forge/bridge": "^5.17.0",
-    "@forge/kvs": "^2.1.4",
-    "@forge/react": "^10.11.1",
+    "@forge/api": "^8.6.1",
+    "@forge/bridge": "^7.5.1",
+    "@forge/kvs": "^2.1.5",
+    "@forge/react": "^12.6.2",
     "@forge/resolver": "^2.0.2",
     "react": "^18.3.1"
   },
