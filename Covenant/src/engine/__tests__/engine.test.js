@@ -65,3 +65,12 @@ describe('option parsing and simulation', () => {
     expect(evaluateAction({ actionType: 'X' }, [dec('D', undefined)]).result).toBe('NOT_APPLICABLE');
   });
 });
+
+import { describeReason } from '../risk.js';
+describe('reason wording', () => {
+  it('turns reason codes into plain language', () => {
+    expect(describeReason('forecast_slip:2')).toBe('forecast is 2 day(s) after the committed date');
+    expect(describeReason('downstream_conflict')).toBe('work that depends on it becomes late');
+    expect(describeReason('something_new')).toBe('something_new');
+  });
+});

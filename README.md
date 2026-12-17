@@ -109,17 +109,22 @@ Not entered: MCP and Marketplace bonuses.
 2. Open any Jira software project you administer and choose **Covenant cross-team commitments** in the
    project sidebar.
 3. Click **Load demo data**. This creates four linked issues:
-   `Auth token service` → blocks → `Payment API` → blocks → `Mobile payment integration` → blocks → `Payment launch`.
-   It also creates two proposed commitments that form a chain across three teams (Platform promises the
-   auth service to Payments by D+2; Payments promises the Payment API to Mobile by D+3) and two proposed
-   decisions (security review required for customer releases; mocks allowed internally only).
+   `Auth token service` → blocks → `Payment API` → blocks → `Mobile payment integration` → blocks → `Payment launch`,
+   each with a description of the team and why it matters, and three commitments between four teams:
+   - **Platform → Payments** (confirmed, critical): auth service promised for D+2. A comment on the issue
+     explains that a security-review fix moved its due date to D+3.
+   - **Payments → Mobile** (confirmed, high): Payment API promised for D+3, but it is due D+4 and waits on Platform.
+   - **Mobile → Marketing** (proposed): payment screens for launch assets by D+7, waiting to be confirmed.
+
+   Two confirmed decisions are added too (security review before customer release; mocks internal only).
    **Clear demo data** removes all of it so the demo can be loaded again.
-4. Open **Auth token service** and **Payment API**. In the **Covenant commitments & decisions** panel,
-   confirm each commitment, and both decisions. Both become **At risk**: each issue is due a day after
-   its promise, and the delay passes down the chain to Mobile. The panel shows the two teams and that
-   Payments depends on Platform's at-risk commitment.
-5. Open **Apps → Covenant team dependencies** in the top bar: Platform → Payments → Mobile, with counts,
-   the chart and the chain.
+4. The project page immediately shows both confirmed commitments **At risk**, most urgent first, with
+   plain-language reasons ("forecast is 1 day(s) after the committed date", "depends on an at-risk
+   commitment from Platform"). Covenant also posts reminder comments that @mention you as the owner.
+   Open **Mobile payment integration** and confirm the Mobile → Marketing commitment in the
+   **Covenant commitments & decisions** panel to see a proposal become tracked.
+5. Open **Apps → Covenant team dependencies** in the top bar: Platform → Payments → Mobile → Marketing,
+   with counts, the chart and the chains.
 6. Open Rovo chat, pick **Covenant Commitments Agent** and ask:
    - "Investigate the risk on PAY-1" (use the Payment API's issue key)
    - "What does Platform owe, and what is at risk?"

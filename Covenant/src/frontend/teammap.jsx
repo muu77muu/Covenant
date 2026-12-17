@@ -13,7 +13,8 @@ const STATUS = {
   at_risk: { label: 'At risk', appearance: 'moved' },
   breached: { label: 'Breached', appearance: 'removed' },
   unknown: { label: 'Unknown', appearance: 'default' },
-  delivered: { label: 'Delivered', appearance: 'new' },
+  delivered: { label: 'Delivered', appearance: 'success' },
+  proposed: { label: 'Awaiting confirmation', appearance: 'new' },
 };
 const URGENCY = { critical: 'removed', high: 'moved', medium: 'inprogress', low: 'default', none: 'default' };
 
@@ -28,15 +29,15 @@ const edgeHead = { cells: [
   { key: 'from', content: 'Provider team', isSortable: true }, { key: 'to', content: 'Waiting team', isSortable: true },
   { key: 'total', content: 'Commitments', isSortable: true }, { key: 'on_track', content: 'On track' },
   { key: 'at_risk', content: 'At risk', isSortable: true }, { key: 'breached', content: 'Breached', isSortable: true },
-  { key: 'unknown', content: 'Unknown' }, { key: 'urgency', content: 'Most urgent', isSortable: true },
+  { key: 'unknown', content: 'Unknown' }, { key: 'proposed', content: 'Awaiting confirmation' }, { key: 'urgency', content: 'Most urgent', isSortable: true },
   { key: 'due', content: 'Next due', isSortable: true }, { key: 'issues', content: 'Deliverables' },
 ] };
 const edgeRow = (e) => ({ key: e.key, cells: [
   { key: 'from', content: e.from }, { key: 'to', content: e.to },
   { key: 'total', content: String(e.counts.total) }, { key: 'on_track', content: n(e.counts.on_track) },
   { key: 'at_risk', content: n(e.counts.at_risk) }, { key: 'breached', content: n(e.counts.breached) },
-  { key: 'unknown', content: n(e.counts.unknown) },
-  { key: 'urgency', content: e.mostUrgent
+  { key: 'unknown', content: n(e.counts.unknown) }, { key: 'proposed', content: n(e.counts.proposed) },
+  { key: 'urgency', content: e.mostUrgent && e.mostUrgent.level !== 'none'
     ? <Lozenge appearance={URGENCY[e.mostUrgent.level] ?? 'default'}>{`${e.mostUrgent.level} ${e.mostUrgent.score}`}</Lozenge> : '' },
   { key: 'due', content: e.nextDue ?? '' },
   { key: 'issues', content: <Inline space="space.050" shouldWrap>{[...new Set(e.commitments.map((c) => c.deliverableIssueKey))].map(issueLink)}</Inline> },
@@ -68,7 +69,7 @@ const chainRow = (ch, i) => ({ key: `${ch.upstream.id}-${ch.downstream.id}-${i}`
 
 // One chart row per (team pair, status) with a non-zero count.
 const chartData = (edges) => edges.slice(0, 15).flatMap((e) =>
-  ['on_track', 'at_risk', 'breached', 'unknown', 'delivered']
+  ['on_track', 'at_risk', 'breached', 'unknown', 'delivered', 'proposed']
     .filter((s) => e.counts[s] > 0)
     .map((s) => ({ pair: `${e.from} → ${e.to}`, status: STATUS[s].label, count: e.counts[s] })));
 
@@ -98,14 +99,14 @@ const App = () => {
       </Inline>
       {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
       {data && data.edges.length === 0 && (
-        <EmptyState header="No confirmed commitments yet"
+        <EmptyState header="No commitments yet"
           description="Confirm commitments in the Covenant panel on a Jira issue, or load the demo data from a project's Covenant page." />
       )}
       {data && data.edges.length > 0 && (
         <Stack space="space.300">
           <Text>
             {data.totals.commitments} confirmed commitment(s) between {data.teams.length} team(s); {atRisk} at risk or breached.
-            {data.totals.proposed ? ` ${data.totals.proposed} proposal(s) waiting for confirmation are not shown.` : ''}
+            {data.totals.proposed ? ` ${data.totals.proposed} more waiting for confirmation (shown as "Awaiting confirmation").` : ''}
             {data.totals.hidden ? ` ${data.totals.hidden} commitment(s) hidden because you cannot view their source.` : ''}
           </Text>
           <HorizontalStackBarChart title="Commitments between teams" subtitle="Provider → waiting team, by status"

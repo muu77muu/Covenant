@@ -30,13 +30,14 @@ export function teamsOf(c) {
 
 // Health bucket used for counting: breached beats at risk beats unknown beats on track.
 export function statusOf(c) {
+  if (c.confirmation !== 'confirmed') return 'proposed';
   if (c.lifecycle === 'fulfilled') return 'delivered';
   if (c.lifecycle === 'breached') return 'breached';
   if (c.risk === 'at_risk') return 'at_risk';
   if (c.risk === 'on_track') return 'on_track';
   return 'unknown';
 }
-export const STATUSES = ['on_track', 'at_risk', 'breached', 'unknown', 'delivered'];
+export const STATUSES = ['on_track', 'at_risk', 'breached', 'unknown', 'delivered', 'proposed'];
 const emptyCounts = () => Object.fromEntries([...STATUSES.map((s) => [s, 0]), ['total', 0]]);
 
 // Commitments whose deliverable is affected by another commitment's deliverable (through Blocks
@@ -59,13 +60,15 @@ export function chainsOf(commitments) {
   return chains;
 }
 
-// Builds the whole map from confirmed commitments.
+// Builds the whole map. Proposed (not yet confirmed) commitments are included with status
+// 'proposed': they show a dependency someone has announced, but they never count as at risk.
 //   edges: one per provider -> recipient pair, with counts by status, the most urgent commitment
 //          and the next due date
 //   teams: one per team, with what it owes and what it is owed
 //   chains: commitment -> commitment dependencies, with both teams
 export function buildTeamMap(commitments) {
   const confirmed = commitments.filter((c) => c.confirmation === 'confirmed');
+  const listed = commitments;
   const edges = new Map();
   const teams = new Map();
   const team = (name) => {
@@ -74,7 +77,7 @@ export function buildTeamMap(commitments) {
     return teams.get(k);
   };
 
-  for (const c of confirmed) {
+  for (const c of listed) {
     const { provider, recipient } = teamsOf(c);
     const status = statusOf(c);
     const urgency = c.urgency?.score ?? 0;
@@ -87,7 +90,7 @@ export function buildTeamMap(commitments) {
     e.counts[status] += 1;
     e.counts.total += 1;
     if (!e.mostUrgent || urgency > e.maxUrgency) { e.maxUrgency = urgency; e.mostUrgent = c.urgency ?? null; }
-    if (status !== 'delivered' && c.committedDate && (!e.nextDue || c.committedDate < e.nextDue)) e.nextDue = c.committedDate;
+    if (!['delivered', 'proposed'].includes(status) && c.committedDate && (!e.nextDue || c.committedDate < e.nextDue)) e.nextDue = c.committedDate;
     e.commitments.push({ id: c.id, statement: c.statement, deliverableIssueKey: c.deliverableIssueKey,
       committedDate: c.committedDate, status, urgency: c.urgency ?? null });
 
@@ -98,7 +101,7 @@ export function buildTeamMap(commitments) {
     p.maxUrgency = Math.max(p.maxUrgency, urgency);
   }
 
-  const chains = chainsOf(confirmed).map(({ upstream, downstream, viaIssueKey }) => ({
+  const chains = chainsOf(listed).map(({ upstream, downstream, viaIssueKey }) => ({
     upstream: { id: upstream.id, team: teamsOf(upstream).provider.name, deliverableIssueKey: upstream.deliverableIssueKey,
       status: statusOf(upstream), statement: upstream.statement },
     downstream: { id: downstream.id, team: teamsOf(downstream).provider.name,

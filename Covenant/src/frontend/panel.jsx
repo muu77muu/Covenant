@@ -15,6 +15,18 @@ const RISK = {
   unknown:  { label: 'Unknown',  appearance: 'default' },
 };
 
+// Plain-language reasons (mirrors describeReason in src/engine/risk.js).
+const REASON = {
+  forecast_slip: (n) => `forecast is ${n} day(s) after the committed date`,
+  downstream_conflict: () => 'work that depends on it becomes late',
+  deadline_passed: () => 'the committed date has passed without delivery',
+  delivered_late: () => 'delivered after the committed date',
+  delivered: () => 'delivered on time',
+  no_current_forecast: () => 'no due date or owner forecast to check against',
+  not_confirmed: () => 'waiting for the owner or a project admin to confirm',
+};
+const describeReason = (code) => { const [k, n] = String(code).split(':'); return REASON[k] ? REASON[k](n) : code; };
+
 const RiskLozenge = ({ risk }) => {
   const r = RISK[risk] ?? RISK.unknown;
   return <Lozenge appearance={r.appearance}>{r.label}</Lozenge>;
@@ -61,14 +73,12 @@ const Urgency = ({ c, onAction }) => {
   return (
     <Stack space="space.050">
       <Heading as="h5">Urgency</Heading>
-      {u ? (
+      {u && u.level !== 'none' ? (
         <Inline space="space.100" alignBlock="center" shouldWrap>
-          <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>
-            {u.level === 'none' ? 'n/a' : `${u.level} · ${u.score}/100`}
-          </Lozenge>
+          <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>{`${u.level} · ${u.score}/100`}</Lozenge>
           <Text>{(u.factors ?? []).join(' · ')}</Text>
         </Inline>
-      ) : <Text>Not scored yet.</Text>}
+      ) : <Text>{c.confirmation !== 'confirmed' ? 'Scored once the commitment is confirmed.' : 'Not scored yet.'}</Text>}
       <Inline space="space.100" alignBlock="center" shouldWrap>
         <Text>Criticality: <Strong>{c.criticality ?? 'normal'}</Strong></Text>
         <Text>Escalation contact:</Text>
@@ -180,14 +190,16 @@ const Commitment = ({ c, me, onAction }) => {
     <Box padding="space.150" xcss={{ borderColor: 'color.border', borderWidth: 'border.width', borderStyle: 'solid', borderRadius: 'border.radius' }}>
       <Stack space="space.100">
         <Inline space="space.100" alignBlock="center">
-          <RiskLozenge risk={c.risk} />
+          {c.confirmation === 'confirmed' ? <RiskLozenge risk={c.risk} /> : <Lozenge appearance="new">Awaiting confirmation</Lozenge>}
           <Lozenge appearance={c.confirmation === 'confirmed' ? 'success' : 'moved'}>{c.confirmation}</Lozenge>
           {c.lifecycle && c.lifecycle !== 'open' && <Lozenge>{c.lifecycle}</Lozenge>}
         </Inline>
         <Text>{c.statement}</Text>
         <Text>To <Strong>{c.recipientTeam ?? 'unspecified team'}</Strong> by <Strong>{c.committedDate}</Strong>
           {c.forecast ? ` · forecast ${c.forecast.date} (${c.forecast.source})` : ''}</Text>
-        {(c.riskReasons ?? []).length > 0 && <Text>Reasons: {c.riskReasons.join(', ')}</Text>}
+        {c.confirmation !== 'confirmed'
+          ? <Text>Covenant starts tracking risk once the owner or a project admin confirms this commitment.</Text>
+          : (c.riskReasons ?? []).length > 0 && <Text>Why: {c.riskReasons.map(describeReason).join(' · ')}</Text>}
         {(c.impact ?? []).filter((i) => i.days).map((i) => (
           <Text key={i.issueKey}>{i.issueKey}: {i.days} day(s) late ({i.kind})</Text>
         ))}

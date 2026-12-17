@@ -33,3 +33,19 @@ export function evaluateCommitment(c, graph, issue, today) {
   if (impact.some((i) => (i.days ?? 0) > 0)) reasons.push('downstream_conflict');
   return { risk: reasons.length ? 'at_risk' : 'on_track', lifecycle: 'open', reasons, forecast: f, slip, impact };
 }
+// Plain-language wording for the reason codes above, for people reading the panel, the project
+// page and the Jira comments. The codes themselves stay stable for the agent and for tests.
+export function describeReason(code) {
+  const [kind, n] = String(code).split(':');
+  switch (kind) {
+    case 'forecast_slip': return `forecast is ${n} day(s) after the committed date`;
+    case 'downstream_conflict': return 'work that depends on it becomes late';
+    case 'deadline_passed': return 'the committed date has passed without delivery';
+    case 'delivered_late': return 'delivered after the committed date';
+    case 'delivered': return 'delivered on time';
+    case 'no_current_forecast': return 'no due date or owner forecast to check against';
+    case 'not_confirmed': return 'waiting for the owner or a project admin to confirm';
+    default: return String(code);
+  }
+}
+export const describeReasons = (codes = []) => codes.map(describeReason);

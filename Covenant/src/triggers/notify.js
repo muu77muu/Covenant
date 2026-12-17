@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import { describeReasons } from '../engine/risk.js';
 
 // Notifications are Jira comments on the deliverable issue. A comment that @mentions someone
 // makes Jira send them its normal notification (email / in-app), so no extra channel or scope is needed.
@@ -17,7 +18,7 @@ async function postComment(issueKey, body) {
 export async function notifyStateChange(c) {
   if (c.lastNotified === `${c.risk}:${c.riskReasons.join(',')}`) return;  // dedupe
   const ok = await postComment(c.deliverableIssueKey, doc(
-    text(`Covenant: commitment to ${c.recipientTeam ?? 'another team'} is at risk (${c.riskReasons.join(', ')}). `),
+    text(`Covenant: commitment to ${c.recipientTeam ?? 'another team'} is at risk: ${describeReasons(c.riskReasons).join('; ')}. `),
     text('Open the Covenant panel on this issue to investigate.')));
   if (ok) c.lastNotified = `${c.risk}:${c.riskReasons.join(',')}`;          // otherwise retry next run
 }
@@ -39,7 +40,7 @@ export async function sendEscalation(c, e) {
     owner_reminder: `Covenant reminder: your commitment to ${recipient} is due on ${c.committedDate}. `
       + 'Please confirm it is still on track, or update your forecast in the Covenant panel.',
     still_at_risk: `Covenant escalation: the commitment to ${recipient} (due ${c.committedDate}) is still at risk `
-      + `and no recovery has been approved (${(c.riskReasons ?? []).join(', ')}). Please review it in the Covenant panel.`,
+      + `and no recovery has been approved (${describeReasons(c.riskReasons).join('; ')}). Please review it in the Covenant panel.`,
     critical_breach: `Covenant escalation: a ${c.criticality} commitment to ${recipient} was due on ${c.committedDate} `
       + `and has not been delivered. ${recipient} should be told, and a new date agreed.`,
   };

@@ -30,7 +30,7 @@ describe('urgency score', () => {
     expect(urgencyScore({ ...c, criticality: 'critical' }, TODAY).score).toBe(100); // 70 × 1.6, capped
   });
 
-  it('is n/a for unconfirmed or delivered commitments', () => {
+  it('is not scored for unconfirmed or delivered commitments', () => {
     expect(urgencyScore({ ...base, confirmation: 'proposed', risk: 'at_risk' }, TODAY).level).toBe('none');
     expect(urgencyScore({ ...base, lifecycle: 'fulfilled' }, TODAY).score).toBe(0);
   });

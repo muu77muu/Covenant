@@ -13,11 +13,21 @@ const RISK = {
 };
 
 const URGENCY = { critical: 'removed', high: 'moved', medium: 'inprogress', low: 'default', none: 'default' };
-const UrgencyLozenge = ({ u }) => (u
-  ? <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>
-      {u.level === 'none' ? 'n/a' : `${u.level} ${u.score}`}
-    </Lozenge>
-  : '');
+const UrgencyLozenge = ({ u }) => (u && u.level !== 'none'
+  ? <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>{`${u.level} ${u.score}`}</Lozenge>
+  : '–');
+
+// Plain-language reasons (mirrors describeReason in src/engine/risk.js).
+const REASON = {
+  forecast_slip: (n) => `forecast is ${n} day(s) after the committed date`,
+  downstream_conflict: () => 'work that depends on it becomes late',
+  deadline_passed: () => 'the committed date has passed without delivery',
+  delivered_late: () => 'delivered after the committed date',
+  delivered: () => 'delivered on time',
+  no_current_forecast: () => 'no due date or owner forecast to check against',
+  not_confirmed: () => 'waiting for the owner or a project admin to confirm',
+};
+const describe = (code) => { const [k, n] = String(code).split(':'); return REASON[k] ? REASON[k](n) : code; };
 
 const head = { cells: [
   { key: 'urgency', content: 'Urgency' }, { key: 'risk', content: 'Risk' }, { key: 'statement', content: 'Commitment' }, { key: 'issue', content: 'Deliverable' },
@@ -34,7 +44,10 @@ const row = (c) => {
       ...['issue', 'to', 'date', 'status', 'reasons'].map((key) => ({ key, content: '' })),
     ] };
   }
-  const r = RISK[c.risk] ?? RISK.unknown;
+  const proposed = c.confirmation !== 'confirmed';
+  const r = proposed ? { label: 'Awaiting confirmation', appearance: 'new' } : (RISK[c.risk] ?? RISK.unknown);
+  const reasons = proposed ? ['waiting for the owner or a project admin to confirm']
+    : (c.urgency?.factors?.length ? c.urgency.factors : (c.riskReasons ?? []).map(describe));
   return { key: c.id, cells: [
     { key: 'urgency', content: <UrgencyLozenge u={c.urgency} /> },
     { key: 'risk', content: <Lozenge appearance={r.appearance}>{r.label}</Lozenge> },
@@ -43,7 +56,7 @@ const row = (c) => {
     { key: 'to', content: c.recipientTeam ?? '' },
     { key: 'date', content: c.committedDate },
     { key: 'status', content: `${c.confirmation}${c.lifecycle && c.lifecycle !== 'open' ? ` · ${c.lifecycle}` : ''}` },
-    { key: 'reasons', content: (c.urgency?.factors ?? c.riskReasons ?? []).join(', ') },
+    { key: 'reasons', content: reasons.join(' · ') },
   ] };
 };
 
@@ -76,7 +89,7 @@ const App = () => {
         <ButtonGroup>
           <Button isDisabled={busy} onClick={() => run('refresh', () => 'Re-evaluated all commitments.')}>Re-evaluate now</Button>
           {data?.isAdmin && (
-            <Button isDisabled={busy} onClick={() => run('seedDemo', (r) => `Demo created: ${r.created.join(', ')}. Open ${r.created[0]} and ${r.created[1]} to confirm the two commitments in the Covenant panel.`)}>
+            <Button isDisabled={busy} onClick={() => run('seedDemo', (r) => `Demo created: ${r.created.join(', ')}. Two commitments are already confirmed and scored; confirm the third on ${r.created[2]}. See Apps → Covenant team dependencies for the map.`)}>
               Load demo data
             </Button>
           )}

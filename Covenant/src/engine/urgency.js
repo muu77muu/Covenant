@@ -34,7 +34,7 @@ export function urgencyScore(c, today) {
   const done = c.lifecycle === 'fulfilled' || c.confirmation !== 'confirmed';
   if (done) {
     return { score: 0, level: 'none',
-      factors: [c.confirmation !== 'confirmed' ? 'not confirmed yet' : 'delivered'] };
+      factors: [c.confirmation !== 'confirmed' ? 'waiting for the owner or a project admin to confirm' : 'delivered'] };
   }
   const factors = [];
   let points = 0;

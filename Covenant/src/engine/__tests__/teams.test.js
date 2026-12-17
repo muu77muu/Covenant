@@ -23,17 +23,19 @@ describe('team resolution', () => {
     expect(teamsOf({}).provider).toMatchObject({ name: 'Unassigned team', known: false });
   });
 
-  it('buckets status: breached beats at risk', () => {
-    expect([payments2, platform, payments, c({ risk: 'unknown' }), c({ lifecycle: 'fulfilled' })].map(statusOf))
-      .toEqual(['breached', 'at_risk', 'on_track', 'unknown', 'delivered']);
+  it('buckets status: proposed first, then breached beats at risk', () => {
+    expect([proposal, payments2, platform, payments, c({ risk: 'unknown' }), c({ lifecycle: 'fulfilled' })].map(statusOf))
+      .toEqual(['proposed', 'breached', 'at_risk', 'on_track', 'unknown', 'delivered']);
   });
 });
 
 describe('team map', () => {
   const map = buildTeamMap([platform, payments, payments2, proposal]);
 
-  it('groups confirmed commitments into provider -> recipient edges, case-insensitively', () => {
-    expect(map.edges.map((e) => `${e.from}->${e.to}`)).toEqual(['Platform->Payments', 'Payments->Mobile']);
+  it('groups commitments into provider -> recipient edges, case-insensitively; proposals included', () => {
+    expect(map.edges.map((e) => `${e.from}->${e.to}`)).toEqual(['Platform->Payments', 'Payments->Mobile', 'Web->Mobile']);
+    expect(map.edges[2].counts).toMatchObject({ total: 1, proposed: 1, at_risk: 0 });
+    expect(map.edges[2].nextDue).toBeNull();   // a proposal has no committed date to chase yet
     const pm = map.edges.find((e) => e.from === 'Payments');
     expect(pm.counts).toMatchObject({ total: 2, on_track: 1, breached: 1 });
     expect(pm.nextDue).toBe('2026-12-01');
