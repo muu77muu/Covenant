@@ -25,19 +25,43 @@ async function rememberProject(projectKey) {
 // ---------- commitments ----------
 
 export const putCommitment = async (c) => {
+  // issueref rows let issue events and the issue panel find the commitments that touch an issue:
+  //   'commitment'        - the deliverable and the issues named as dependent on it
+  //   'commitment-impact' - issues further downstream that the risk engine found late through Blocks
+  //                         links. They let a change to a downstream issue re-evaluate this commitment,
+  //                         and let a commitment find the commitments upstream of it (chains).
+  const direct = new Set([c.deliverableIssueKey, ...(c.dependentIssueKeys ?? [])]);
+  const impact = new Set((c.impact ?? []).map((i) => i.issueKey).filter((k) => k && !direct.has(k)));
+  for (const key of direct) {
+    await kvs.entity('issueref').set(`${key}:${c.id}`, { issueKey: key, recordId: c.id, recordType: 'commitment' });
+  }
+  for (const key of impact) {
+    await kvs.entity('issueref').set(`${key}:${c.id}`, { issueKey: key, recordId: c.id, recordType: 'commitment-impact' });
+  }
+  // Remove impact rows for issues that are no longer downstream (keys indexed on the previous save).
+  for (const key of c.indexedImpactKeys ?? []) {
+    if (!impact.has(key) && !direct.has(key)) await kvs.entity('issueref').delete(`${key}:${c.id}`);
+  }
+  const indexedImpactKeys = [...impact];
   await kvs.entity('commitment').set(c.id, {
     projectKey: c.projectKey, risk: c.risk ?? 'unknown', confirmation: c.confirmation ?? 'proposed',
     lifecycle: c.lifecycle ?? 'open', criticality: c.criticality ?? 'normal',
-    committedDate: c.committedDate ?? '', doc: c,
+    committedDate: c.committedDate ?? '', doc: { ...c, indexedImpactKeys },
   });
-  // issueref rows let issue events and the issue panel find the commitments that touch an issue
-  for (const key of [c.deliverableIssueKey, ...(c.dependentIssueKeys ?? [])]) {
-    await kvs.entity('issueref').set(`${key}:${c.id}`, { issueKey: key, recordId: c.id, recordType: 'commitment' });
-  }
+  c.indexedImpactKeys = indexedImpactKeys;
   await rememberProject(c.projectKey);
 };
 
 export const getCommitment = async (id) => (await kvs.entity('commitment').get(id))?.doc;
+
+// Deletes a commitment, its issue index rows and its recovery proposals (used to clear demo data).
+export const deleteCommitment = async (c) => {
+  for (const key of new Set([c.deliverableIssueKey, ...(c.dependentIssueKeys ?? []), ...(c.indexedImpactKeys ?? [])])) {
+    await kvs.entity('issueref').delete(`${key}:${c.id}`);
+  }
+  for (const iv of await interventionsForCommitment(c.id)) await kvs.entity('intervention').delete(iv.id);
+  await kvs.entity('commitment').delete(c.id);
+};
 
 export const recordsForIssue = async (issueKey) => {
   const rows = await collect(kvs.entity('issueref').query()
@@ -69,6 +93,8 @@ export const putDecision = async (d) => {
 };
 
 export const getDecision = async (id) => (await kvs.entity('decision').get(id))?.doc;
+
+export const deleteDecision = async (id) => { await kvs.entity('decision').delete(id); };
 
 // Active decisions, confirmed or not. The rules engine itself ignores unconfirmed ones,
 // but the panel needs to show them so someone can confirm them.

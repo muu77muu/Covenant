@@ -2,7 +2,7 @@ import Resolver from '@forge/resolver';
 import { commitmentsForProject } from '../adapters/store.js';
 import { redact, isProjectAdmin } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
-import { seed } from '../seed/seed.js';
+import { seed, clearDemo } from '../seed/seed.js';
 
 // Backend for the "Covenant commitments" project page (src/frontend/inbox.jsx).
 
@@ -31,6 +31,14 @@ resolver.define('seedDemo', async ({ context }) => {
   const projectKey = context.extension.project.key;
   if (!(await isProjectAdmin(projectKey))) return { error: 'Only project administrators can load demo data.' };
   try { return await seed(projectKey, context.accountId); }
+  catch (e) { return { error: String(e.message ?? e) }; }
+});
+
+// Deletes the demo issues and their Covenant records, so the demo can be loaded again.
+resolver.define('clearDemo', async ({ context }) => {
+  const projectKey = context.extension.project.key;
+  if (!(await isProjectAdmin(projectKey))) return { error: 'Only project administrators can clear demo data.' };
+  try { return await clearDemo(projectKey); }
   catch (e) { return { error: String(e.message ?? e) }; }
 });
 

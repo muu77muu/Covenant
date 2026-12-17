@@ -2,6 +2,7 @@ import { evaluateOptionCore, submitProposalCore } from './core.js';
 import { investigateCore, captureCore } from './investigate.js';
 import { executeApproved } from '../execution/execute.js';
 import { cloudIdFrom } from '../adapters/teamworkGraph.js';
+import { teamDependenciesCore } from './teams.js';
 
 // Rovo action handlers are plain Forge functions: the inputs arrive in `payload` and the calling
 // user is in the second argument's `principal` (unlike resolvers, which get `context.accountId`).
@@ -17,3 +18,4 @@ export const capture     = safe((p, who) => captureCore(p, who));
 export const evaluate    = safe((p, who) => evaluateOptionCore(p, who));
 export const submit      = safe((p, who) => submitProposalCore(p, who));
 export const execute     = safe((p, who) => executeApproved(p.executionId, who));
+export const teamDependencies = safe((p) => teamDependenciesCore(p));

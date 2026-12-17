@@ -5,11 +5,32 @@ const HOURS_PER_DAY = 8;
 
 const client = (as) => (as === 'user' ? api.asUser() : api.asApp());
 
+// Jira's built-in "Team" field (Atlassian Teams) is a custom field whose id differs per site.
+// Look it up once per function run; null when the site has no such field.
+const TEAM_FIELD_TYPE = 'com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team';
+let teamFieldPromise;
+export function teamFieldId() {
+  teamFieldPromise ??= api.asApp().requestJira(route`/rest/api/3/field`)
+    .then(async (res) => (res.ok ? (await res.json()).find((f) => f.schema?.custom === TEAM_FIELD_TYPE)?.id ?? null : null))
+    .catch(() => null);
+  return teamFieldPromise;
+}
+
+// The Team field's value shape is not formally documented, so read it defensively.
+export function teamFromField(v) {
+  if (!v || typeof v !== 'object') return null;
+  const name = v.name ?? v.title ?? v.displayName ?? v.value ?? null;
+  return name ? { id: v.id ?? null, name: String(name) } : null;
+}
+
 export async function fetchIssue(key, as = 'app') {
-  const res = await client(as).requestJira(route`/rest/api/3/issue/${key}?fields=${FIELDS}`);
+  const teamField = await teamFieldId();
+  const fields = teamField ? `${FIELDS},${teamField}` : FIELDS;
+  const res = await client(as).requestJira(route`/rest/api/3/issue/${key}?fields=${fields}`);
   if (!res.ok) return null;                       // 403/404 = not visible in this context
   const { key: k, fields: f } = await res.json();
   return {
+    team: teamField ? teamFromField(f[teamField]) : null,
     key: k,
     projectKey: f.project.key,
     dueDate: f.duedate ?? null,

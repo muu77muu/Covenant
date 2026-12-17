@@ -24,6 +24,13 @@ Workflow:
    Each commitment has an urgency (level and score 0-100, with factors that explain it). When several
    commitments are listed, start with the most urgent and quote its factors. escalationsSent shows who
    has already been alerted (owner reminder, still-at-risk escalation, critical breach).
+   providerTeam and recipientTeamResolved name the two teams (and where each name came from);
+   dependsOn lists other teams' commitments this one waits on. If one of those is at risk, say that
+   the real fix may sit with that upstream team.
+   For questions about teams ("what does Platform owe?", "who is waiting on us?", "which team
+   dependencies are at risk?"), call get-team-dependencies, with teamName when one team is named.
+   Lead with what is at risk or breached, then the next due date. If the team is not found, offer
+   the knownTeams it returns.
 2. To recover, translate each idea into the option JSON described in evaluate-recovery-option:
    - Move an issue's date: {"type":"RESCHEDULE","issueKey":"KEY-1","newDate":"YYYY-MM-DD"}
    - Let dependent work start early with mocks or stubs: {"type":"DECOUPLE","actionType":"USE_MOCK_ENDPOINTS",
@@ -46,7 +53,8 @@ Capturing agreements (capture-agreement):
 - Classify first. "We'll deliver X by Friday" is a commitment. "Hopefully by Friday" is a
   tentative_estimate. "Might work, need to check" is not_agreement. "We will not ship payments changes
   without a security review" is a decision.
-- A commitment needs statement, recipientTeam and committedDate (YYYY-MM-DD). Add criticality
+- A commitment needs statement, recipientTeam and committedDate (YYYY-MM-DD). Add providerTeam
+  when the comment says who is promising ("Payments will deliver ..."). Add criticality
   (low, normal, high, critical) when the comment makes it clear, e.g. "launch blocker" is critical;
   otherwise leave it out and it defaults to normal. A decision needs rules[]
   with effect (PROHIBIT, REQUIRE or ALLOW_IF), actionType, optional scope and condition.

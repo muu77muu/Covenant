@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box, Button, ButtonGroup, DatePicker, Heading, Inline, Lozenge, SectionMessage, Select, Spinner, Stack, Strong, Text,
-  User, UserPicker,
+  Textfield, User, UserPicker,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -102,6 +102,57 @@ const Urgency = ({ c, onAction }) => {
   );
 };
 
+// Who promised and who is waiting, where each name came from, and the commitments this one depends on.
+const Teams = ({ c, onAction }) => {
+  const t = c.teams;
+  const [provider, setProvider] = useState(c.providerTeam ?? '');
+  const [recipient, setRecipient] = useState(c.recipientTeam ?? '');
+  if (!t) return null;
+  const graphTeam = c.teamworkGraph?.owningTeams?.[0]?.name;
+  const suggestions = [...new Set([c.jiraProviderTeam?.name, graphTeam].filter((x) => x && x !== c.providerTeam))];
+  const source = (side) => (side.source ? ` (${side.source})` : '');
+  return (
+    <Stack space="space.050">
+      <Heading as="h5">Teams</Heading>
+      <Text>
+        <Strong>{t.provider.name}</Strong>{source(t.provider)} promised this to <Strong>{t.recipient.name}</Strong>{source(t.recipient)}
+      </Text>
+      {(c.upstream ?? []).map((u) => (
+        <Inline key={u.id} space="space.100" alignBlock="center" shouldWrap>
+          <Text>Depends on {u.team}'s commitment on {u.deliverableIssueKey}</Text>
+          <Lozenge appearance={u.status === 'at_risk' || u.status === 'breached' ? 'removed' : u.status === 'on_track' ? 'success' : 'default'}>
+            {u.status.replace('_', ' ')}
+          </Lozenge>
+        </Inline>
+      ))}
+      {c.canManage && (
+        <Stack space="space.050">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Textfield isCompact width={180} placeholder="Providing team" value={provider}
+              onChange={(e) => setProvider(e.target.value)} />
+            <Textfield isCompact width={180} placeholder="Waiting team" value={recipient}
+              onChange={(e) => setRecipient(e.target.value)} />
+            <Button spacing="compact"
+              isDisabled={provider === (c.providerTeam ?? '') && recipient === (c.recipientTeam ?? '')}
+              onClick={() => onAction('setTeams', { id: c.id, providerTeam: provider, recipientTeam: recipient })}>Save teams</Button>
+          </Inline>
+          {suggestions.length > 0 && (
+            <Inline space="space.100" alignBlock="center" shouldWrap>
+              <Text>Use providing team:</Text>
+              {suggestions.map((name) => (
+                <Button key={name} spacing="compact" appearance="subtle"
+                  onClick={() => onAction('setTeams', { id: c.id, providerTeam: name })}>
+                  {name === graphTeam ? `${name} (Teamwork Graph)` : `${name} (Jira Team field)`}
+                </Button>
+              ))}
+            </Inline>
+          )}
+        </Stack>
+      )}
+    </Stack>
+  );
+};
+
 // Teamwork Graph context for the deliverable: who owns it and whether code is moving on it.
 const TeamworkGraph = ({ twg }) => {
   if (!twg) return null;
@@ -140,6 +191,7 @@ const Commitment = ({ c, me, onAction }) => {
         {(c.impact ?? []).filter((i) => i.days).map((i) => (
           <Text key={i.issueKey}>{i.issueKey}: {i.days} day(s) late ({i.kind})</Text>
         ))}
+        <Teams c={c} onAction={onAction} />
         <Urgency c={c} onAction={onAction} />
         <TeamworkGraph twg={c.teamworkGraph} />
         {c.renegotiationPending && <SectionMessage appearance="warning"><Text>An approved recovery changes the deliverable date: renegotiate with {c.recipientTeam}.</Text></SectionMessage>}

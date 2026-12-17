@@ -17,7 +17,8 @@ export async function handler(event) {
 
   const ids = new Set();
   for (const k of keys) for (const ref of await recordsForIssue(k)) {
-    if (ref.recordType === 'commitment') ids.add(ref.recordId);
+    // A change to the deliverable, a dependent issue or any issue downstream can change the risk.
+    if (ref.recordType === 'commitment' || ref.recordType === 'commitment-impact') ids.add(ref.recordId);
   }
   for (const id of ids) await reevaluate(id);
 }

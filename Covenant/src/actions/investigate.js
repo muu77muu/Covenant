@@ -5,6 +5,7 @@ import { redact } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { deliveryContext } from '../adapters/teamworkGraph.js';
 import { CRITICALITY } from '../engine/urgency.js';
+import { teamsOf } from '../engine/teams.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const RULE_EFFECTS = ['PROHIBIT', 'REQUIRE', 'ALLOW_IF'];
@@ -45,6 +46,8 @@ export async function investigateCore(issueKey, accountId, cloudId) {
     confirmation: c.confirmation, lifecycle: c.lifecycle, risk: c.risk, reasons: c.riskReasons ?? [],
     forecast: c.forecast ?? null, affectedWork: c.impact ?? [], renegotiationPending: Boolean(c.renegotiationPending),
     criticality: c.criticality ?? 'normal', urgency: c.urgency ?? null,
+    providerTeam: teamsOf(c).provider, recipientTeamResolved: teamsOf(c).recipient,
+    dependsOn: c.upstream ?? [],
     escalationsSent: Object.keys(c.escalations ?? {}),
   });
   return {
@@ -102,7 +105,8 @@ export async function captureCore(p, accountId) {
         throw new Error(`criticality must be one of ${CRITICALITY.join(', ')}`);
       }
       const c = { ...base, id: `cmt-${randomUUID()}`, type: 'commitment', statement: proposal.statement,
-        recipientTeam: proposal.recipientTeam ?? null, committedDate: proposal.committedDate,
+        recipientTeam: proposal.recipientTeam ?? null, providerTeam: proposal.providerTeam ?? null,
+        committedDate: proposal.committedDate,
         deliverableIssueKey: p.issueKey, dependentIssueKeys: proposal.dependentIssueKeys ?? [],
         ownerId: author, criticality: proposal.criticality ?? 'normal', risk: 'unknown', lifecycle: 'open',
         history: [] };

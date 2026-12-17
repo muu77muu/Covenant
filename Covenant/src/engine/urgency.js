@@ -60,6 +60,13 @@ export function urgencyScore(c, today) {
   const lateDays = late.reduce((s, i) => s + i.days, 0);
   add(Math.min(late.length * 5 + lateDays, 15), `${late.length} downstream issue(s) late by ${lateDays} day(s) in total`);
 
+  // c.upstream: commitments this one depends on (set by reevaluate from Blocks links).
+  const troubledUpstream = (c.upstream ?? []).filter((u) => u.status === 'at_risk' || u.status === 'breached');
+  if (troubledUpstream.length) {
+    const who = [...new Set(troubledUpstream.map((u) => u.team))].join(', ');
+    add(10, `depends on an at-risk commitment from ${who}`);
+  }
+
   const criticality = CRITICALITY.includes(c.criticality) ? c.criticality : 'normal';
   if (criticality !== 'normal') factors.push(`${criticality} criticality`);
   const score = Math.min(100, Math.round(points * WEIGHT[criticality]));

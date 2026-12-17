@@ -1,7 +1,8 @@
 import { buildGraph } from '../adapters/jira.js';
-import { getCommitment, putCommitment, interventionsForCommitment } from '../adapters/store.js';
+import { getCommitment, putCommitment, interventionsForCommitment, recordsForIssue } from '../adapters/store.js';
 import { evaluateCommitment } from '../engine/risk.js';
 import { urgencyScore, escalationsDue } from '../engine/urgency.js';
+import { teamsOf, statusOf } from '../engine/teams.js';
 import { notifyStateChange, sendEscalation } from './notify.js';
 
 // A recovery approved during the current at-risk period means someone is already acting,
@@ -12,7 +13,39 @@ async function recoveryApprovedSince(c) {
     && iv.approvedAt && iv.approvedAt >= c.atRiskSince);
 }
 
-export async function reevaluate(commitmentId, today = new Date().toISOString().slice(0, 10)) {
+// Commitments upstream of this one: this deliverable is one of their dependent issues, or is
+// downstream of their deliverable through Blocks links (up to 3 hops). Uses the issue index rows
+// written by putCommitment, so no extra Jira calls.
+async function upstreamOf(c) {
+  const refs = (await recordsForIssue(c.deliverableIssueKey)).filter((r) => r.recordId !== c.id);
+  const out = [];
+  for (const r of refs) {
+    const u = await getCommitment(r.recordId);
+    if (u && u.confirmation === 'confirmed' && u.deliverableIssueKey !== c.deliverableIssueKey) {
+      out.push({ id: u.id, team: teamsOf(u).provider.name, status: statusOf(u),
+        deliverableIssueKey: u.deliverableIssueKey, committedDate: u.committedDate });
+    }
+  }
+  return out;
+}
+
+// Commitments downstream of this one: their deliverable is one of the issues this one makes late.
+async function downstreamIds(c) {
+  const ids = new Set();
+  for (const key of new Set([...(c.dependentIssueKeys ?? []), ...(c.impact ?? []).map((i) => i.issueKey)])) {
+    for (const r of await recordsForIssue(key)) {
+      if (r.recordType === 'commitment' && r.recordId !== c.id) {
+        const d = await getCommitment(r.recordId);
+        if (d?.deliverableIssueKey === key) ids.add(d.id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+// cascade: when this commitment's risk changes, re-evaluate the commitments that depend on it once
+// (one level only, so a cycle of Blocks links cannot loop).
+export async function reevaluate(commitmentId, today = new Date().toISOString().slice(0, 10), { cascade = true } = {}) {
   const c = await getCommitment(commitmentId);
   if (!c) return;
   const graph = await buildGraph(c.deliverableIssueKey, 'app');   // fresh state: event order doesn't matter
@@ -28,6 +61,14 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
 
   Object.assign(c, { risk: r.risk, riskReasons: r.reasons, impact: r.impact,
     forecast: r.forecast, lifecycle: r.lifecycle ?? c.lifecycle, lastEvaluatedAt: now.toISOString() });
+
+  // Teams from Jira's Team field: the deliverable's team provides; the first waiting issue with a
+  // different team receives. Used when nobody set the team on the commitment.
+  c.jiraProviderTeam = issue.team ?? null;
+  const waiting = [...(c.dependentIssueKeys ?? []), ...(r.impact ?? []).map((i) => i.issueKey)];
+  c.jiraRecipientTeam = waiting.map((k) => graph[k]?.team)
+    .find((t) => t && t.name !== issue.team?.name) ?? null;
+  c.upstream = await upstreamOf(c);
   c.urgency = urgencyScore(c, today);
 
   if (changed && r.risk === 'at_risk') await notifyStateChange(c);  // sets c.lastNotified
@@ -42,5 +83,12 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
   }
 
   await putCommitment(c);                                          // persist after notifying
+
+  if (cascade && changed) {
+    for (const id of await downstreamIds(c)) {
+      try { await reevaluate(id, today, { cascade: false }); }
+      catch (e) { console.error(`Covenant: cascade re-evaluation of ${id} failed`, e); }
+    }
+  }
   return c;
 }

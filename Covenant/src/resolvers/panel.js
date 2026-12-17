@@ -9,6 +9,7 @@ import { evaluateOptionCore, submitProposalCore } from '../actions/core.js';
 import { approve } from '../execution/approve.js';
 import { deliveryContext, cloudIdFrom } from '../adapters/teamworkGraph.js';
 import { CRITICALITY } from '../engine/urgency.js';
+import { teamsOf } from '../engine/teams.js';
 
 // Backend for the "Covenant" issue panel (src/frontend/panel.jsx).
 // Resolvers run as the app, so every mutating call checks the user's authority explicitly.
@@ -49,8 +50,8 @@ resolver.define('getPanel', async ({ context }) => {
   }
   const shown = [];
   for (const c of visible) {
-    shown.push(c.restricted ? c : { ...c, teamworkGraph: twg[c.deliverableIssueKey],
-      canManage: await canConfirm(context.accountId, c) });   // may set criticality / escalation contact
+    shown.push(c.restricted ? c : { ...c, teamworkGraph: twg[c.deliverableIssueKey], teams: teamsOf(c),
+      canManage: await canConfirm(context.accountId, c) });   // may set criticality, contact and teams
   }
   return {
     issueKey, accountId: context.accountId,
@@ -106,6 +107,21 @@ resolver.define('setUrgencySettings', async ({ payload, context }) => {
   }
   await putCommitment(c);
   return reevaluate(c.id);   // urgency depends on criticality
+});
+
+// Sets the providing and/or receiving team by name. An empty string clears it, so the team falls
+// back to Jira's Team field. Same authority as confirming.
+resolver.define('setTeams', async ({ payload, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  if (!c) return { error: 'not_found' };
+  if (!(await canConfirm(context.accountId, c))) return { error: 'not_authorized' };
+  for (const field of ['providerTeam', 'recipientTeam']) {
+    if (payload[field] === undefined) continue;
+    if (typeof payload[field] !== 'string' || payload[field].length > 100) return { error: `${field} must be text up to 100 characters` };
+    c[field] = payload[field].trim() || null;
+  }
+  await putCommitment(c);
+  return reevaluate(c.id);
 });
 
 // Errors are returned rather than thrown so the panel can show them.

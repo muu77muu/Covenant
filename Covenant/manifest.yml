@@ -12,6 +12,12 @@ modules:
       resolver: { function: inbox-resolver }
       render: native
       title: Covenant cross-team commitments
+  jira:globalPage:
+    - key: covenant-team-map
+      resource: teammap
+      resolver: { function: teammap-resolver }
+      render: native
+      title: Covenant team dependencies
   trigger:
     - key: covenant-on-issue-event
       function: on-issue-event
@@ -42,13 +48,15 @@ modules:
         - Investigate the risk on this issue
         - Capture the latest comment on this issue as a commitment
         - Find a recovery plan that respects our decisions
+        - Which teams are waiting on us, and what is at risk?
       actions:
         [
           capture-agreement,
           investigate-risk,
           evaluate-recovery-option,
           submit-recovery-proposal,
-          execute-approved-recovery
+          execute-approved-recovery,
+          get-team-dependencies
         ]
   action:
     - key: investigate-risk
@@ -100,8 +108,8 @@ modules:
             title: Proposal,
             type: string,
             required: false,
-            description: "JSON with statement, recipientTeam, committedDate, optional
-              criticality (low|normal|high|critical), or rules[] for decisions"
+            description: "JSON with statement, providerTeam, recipientTeam, committedDate,
+              optional criticality (low|normal|high|critical), or rules[] for decisions"
           }
     - key: evaluate-recovery-option
       name: Evaluate recovery option
@@ -161,8 +169,25 @@ modules:
             required: true,
             description: Single-use id shown in the panel after approval
           }
+    - key: get-team-dependencies
+      name: Get team dependencies
+      function: act-team-dependencies
+      actionVerb: GET
+      description: Returns which teams have promised what to which other teams, with counts
+        on track, at risk and breached, and chains where one promise depends on another.
+        Pass teamName to focus on one team.
+      inputs:
+        teamName:
+          {
+            title: Team name,
+            type: string,
+            required: false,
+            description: Optional team to focus on, for example Payments
+          }
   function:
     - { key: panel-resolver, handler: resolvers/panel.handler }
+    - { key: teammap-resolver, handler: resolvers/teammap.handler }
+    - { key: act-team-dependencies, handler: actions/index.teamDependencies }
     - { key: inbox-resolver, handler: resolvers/inbox.handler }
     - { key: on-issue-event, handler: triggers/onIssueEvent.handler }
     - { key: daily, handler: triggers/daily.handler }
@@ -174,6 +199,7 @@ modules:
 resources:
   - { key: panel, path: src/frontend/panel.jsx }
   - { key: inbox, path: src/frontend/inbox.jsx }
+  - { key: teammap, path: src/frontend/teammap.jsx }
   - { key: agent-prompt, path: prompts }
 permissions:
   scopes:

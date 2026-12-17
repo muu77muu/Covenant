@@ -33,6 +33,7 @@ real dependency chain and only proposes recoveries that pass the team's own rule
 | **Confirm** | The owner or a project admin confirms each proposal in the issue panel. Covenant ignores unconfirmed records, so the AI can never create an obligation on its own. |
 | **Monitor** | Covenant follows "Blocks" links up to 3 hops to see how a late issue delays the work that depends on it. It re-checks risk on every issue or link change and once a day, and posts a Jira comment when a commitment becomes at risk. |
 | **Prioritize and escalate** | Each commitment gets an **urgency score** (0–100: critical, high, medium or low) from its criticality, days left, slip, downstream impact and risk state, with the reasons spelled out. The project page sorts by it. Escalations are Jira comments that @mention the person, so Jira notifies them: the owner 5 days before the date, the escalation contact (the project lead unless set) when a commitment is still at risk after 24 hours with no approved fix, and when a high or critical commitment is breached. Each fires once. |
+| **Map team dependencies** | Every commitment links a **providing team** and a **waiting team**: set on the commitment, or read from Jira's Team field. The **Covenant team dependencies** page (top-bar **Apps** menu) shows, across all projects, who owes whom with counts on track, at risk and breached, each team's totals, and **commitment chains**: when one team's deliverable blocks another's, the second promise depends on the first. An at-risk upstream promise raises the urgency of the ones that depend on it, and the agent answers "what does Platform owe, and what is at risk?". |
 | **Investigate** | Ask the agent "why is this at risk?". It explains the forecast, the slip, the downstream issues that become late and the decisions that apply. Teamwork Graph adds the owning team and the branches, commits and builds linked to the deliverable, so "due in 2 days, no code linked yet" shows up as evidence. |
 | **Recover** | The agent tries up to 4 recovery options (reschedule, decouple with mocks, request approval, reduce scope, release). A rules engine checks each option against the confirmed decisions, and a simulation checks whether it actually reduces lateness. Only options that pass both checks can be proposed. |
 | **Approve and execute** | A person with edit rights approves the proposal in the panel. Execution creates a linked follow-up task and a comment, and records the change on the commitment. It never moves the committed date: that needs the recipient team's agreement. |
@@ -68,9 +69,10 @@ Covenant is built only on **Forge** (UI Kit, Node.js 22 runtime, Forge storage) 
 | Forge module | Purpose |
 |---|---|
 | `rovo:agent` (Covenant Commitments Agent) | Conversational agent: capture, investigate, recover |
-| `action` × 5 | Rovo actions the agent calls: `capture-agreement`, `investigate-risk`, `evaluate-recovery-option`, `submit-recovery-proposal`, `execute-approved-recovery` |
+| `action` × 6 | Rovo actions the agent calls: `capture-agreement`, `investigate-risk`, `evaluate-recovery-option`, `submit-recovery-proposal`, `execute-approved-recovery`, `get-team-dependencies` |
 | `jira:issuePanel` | "Covenant commitments & decisions" panel: confirm, set forecast, urgency with reasons, set criticality and escalation contact, approve/reject proposals |
-| `jira:projectPage` | "Covenant cross-team commitments": every commitment in the project, most urgent first, with demo-data loader |
+| `jira:projectPage` | "Covenant cross-team commitments": every commitment in the project, most urgent first, with demo-data load and clear |
+| `jira:globalPage` | "Covenant team dependencies": who owes whom across all projects, per-team totals, commitment chains, chart |
 | `trigger` | Re-evaluates risk on Jira issue, comment and issue-link events |
 | `scheduledTrigger` | Daily re-evaluation and escalations (deadlines approaching or passing, forecasts going stale) |
 | Forge custom entities (KVS) | Commitments, decisions, proposals and approvals |
@@ -81,7 +83,7 @@ Scopes: `read:jira-work`, `write:jira-work`, `read:jira-user`, `storage:app`, pl
 Graph scopes `read:graph:issue:jira`, `read:graph:team:atlassian`, `read:graph:branch:external`,
 `read:graph:commit:external`, `read:graph:build:external`.
 
-**Bonus: Best Agents.** The app ships a `rovo:agent` module (the bonus requirement) with five
+**Bonus: Best Agents.** The app ships a `rovo:agent` module (the bonus requirement) with six
 `action` modules that it calls as tools.
 
 **Bonus: Teamwork Graph integration.** Covenant consumes the Teamwork Graph API
@@ -106,15 +108,21 @@ Not entered: MCP and Marketplace bonuses.
    Approve the Teamwork Graph scopes when asked.
 2. Open any Jira software project you administer and choose **Covenant cross-team commitments** in the
    project sidebar.
-3. Click **Load demo data**. This creates three linked issues:
-   `Payment API` → blocks → `Mobile payment integration` → blocks → `Payment launch`.
-   It also creates a proposed commitment ("Payments will deliver the Payment API to Mobile by D+3") and
-   two proposed decisions (security review required for customer releases; mocks allowed internally only).
-4. Open the **Payment API** issue. In the **Covenant commitments & decisions** panel, confirm the
-   commitment and both decisions. The commitment becomes **At risk**: the API is due on D+4, after the
-   D+3 promise, and the delay passes down to the Mobile issue.
-5. Open Rovo chat, pick **Covenant Commitments Agent** and ask:
+3. Click **Load demo data**. This creates four linked issues:
+   `Auth token service` → blocks → `Payment API` → blocks → `Mobile payment integration` → blocks → `Payment launch`.
+   It also creates two proposed commitments that form a chain across three teams (Platform promises the
+   auth service to Payments by D+2; Payments promises the Payment API to Mobile by D+3) and two proposed
+   decisions (security review required for customer releases; mocks allowed internally only).
+   **Clear demo data** removes all of it so the demo can be loaded again.
+4. Open **Auth token service** and **Payment API**. In the **Covenant commitments & decisions** panel,
+   confirm each commitment, and both decisions. Both become **At risk**: each issue is due a day after
+   its promise, and the delay passes down the chain to Mobile. The panel shows the two teams and that
+   Payments depends on Platform's at-risk commitment.
+5. Open **Apps → Covenant team dependencies** in the top bar: Platform → Payments → Mobile, with counts,
+   the chart and the chain.
+6. Open Rovo chat, pick **Covenant Commitments Agent** and ask:
    - "Investigate the risk on PAY-1" (use the Payment API's issue key)
+   - "What does Platform owe, and what is at risk?"
    - "Find a recovery plan that respects our decisions"
 
    The demo commitment is **high** criticality and due in 3 days, so the panel shows its urgency with
@@ -123,10 +131,10 @@ Not entered: MCP and Marketplace bonuses.
    Expected result: releasing to customers before security review → **CONFLICT** (blocked by the
    security decision). Decoupling Mobile with internal-only mock endpoints → **ALLOWED** and lowers the
    downstream delay → submitted as a proposal.
-6. Back in the panel, **Approve** the proposal and copy the execution id. Ask the agent to "execute
+7. Back in the panel, **Approve** the proposal and copy the execution id. Ask the agent to "execute
    approved recovery <id>". Covenant creates a linked `Covenant recovery:` task and a comment, then
    re-evaluates the commitment.
-7. **Teamwork Graph:** in the panel, the commitment shows a *Teamwork Graph* block with the owning team
+8. **Teamwork Graph:** in the panel, the commitment shows a *Teamwork Graph* block with the owning team
    and linked code activity. To see real values, assign the Payment API issue to an Atlassian team and
    link a branch or commit from a connected repository (mention the issue key in a branch name or
    commit message). With no code linked, the panel shows *No linked code activity yet* and the agent
@@ -199,6 +207,9 @@ Code layout (`Covenant/src`):
 - Forecasts come from the owner's forecast (if updated within the last 7 days), otherwise the Jira due
   date. Remaining work comes from the time-tracking estimate.
 - Only Jira "Blocks" links are followed, up to 3 hops.
+- Teams are matched by name. Jira's Team field is read when present, but its exact format is not
+  formally documented, so typing the team on the commitment is the reliable option. The team map
+  reads at most 500 commitments.
 - Recovery execution creates a follow-up task. It does not edit due dates or scope directly.
 - Escalations run on Jira events and in the daily job, so a time-based one (for example 24 hours at
   risk) can fire up to a day late. Thresholds are Forge variables: `ESCALATION_REMINDER_DAYS`

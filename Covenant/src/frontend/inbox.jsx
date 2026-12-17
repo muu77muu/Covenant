@@ -76,8 +76,15 @@ const App = () => {
         <ButtonGroup>
           <Button isDisabled={busy} onClick={() => run('refresh', () => 'Re-evaluated all commitments.')}>Re-evaluate now</Button>
           {data?.isAdmin && (
-            <Button isDisabled={busy} onClick={() => run('seedDemo', (r) => `Demo created: ${r.created.join(', ')}. Open ${r.created[0]} to see the Covenant panel.`)}>
+            <Button isDisabled={busy} onClick={() => run('seedDemo', (r) => `Demo created: ${r.created.join(', ')}. Open ${r.created[0]} and ${r.created[1]} to confirm the two commitments in the Covenant panel.`)}>
               Load demo data
+            </Button>
+          )}
+          {data?.isAdmin && (
+            <Button isDisabled={busy} appearance="subtle" onClick={() => run('clearDemo', (r) =>
+              `Demo cleared: ${r.deletedIssues.length} issue(s), ${r.commitments} commitment(s), ${r.decisions} decision(s) removed.`
+              + (r.failedIssues.length ? ` Could not delete ${r.failedIssues.join(', ')}; delete them by hand.` : ''))}>
+              Clear demo data
             </Button>
           )}
         </ButtonGroup>
