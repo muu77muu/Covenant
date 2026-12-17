@@ -7,7 +7,7 @@ import { events, invoke } from '@forge/bridge';
 import { buildTeamMap, filterCommitments, activeFilterCount, NO_FILTERS, teamKey, teamsOf } from '../../engine/teams.js';
 import { graphModel, layoutGraph } from '../../engine/graphLayout.js';
 import {
-  STATUS, STATUS_ORDER, Legend, commitmentHead, commitmentRow, edgeHead, edgeRow, teamHead, teamRow,
+  STATUS, STATUS_ORDER, Legend, UrgencyLozenge, isHot, issueLink, reasonsOf, commitmentHead, commitmentRow, edgeHead, edgeRow, teamHead, teamRow,
   chainHead, chainRow, chartData,
 } from './parts.jsx';
 import { NewCommitment } from './NewCommitment.jsx';
@@ -46,6 +46,24 @@ export const Board = ({ title, intro, adminActions }) => {
     try {
       const r = await invoke(name, payload);
       setMessage(r?.error ? { type: 'error', text: r.error } : { type: 'success', text: done(r) });
+      await load();
+    } catch (e) { setMessage({ type: 'error', text: String(e) }); }
+    setBusy(false);
+  };
+
+  // Runs a resolver that works in steps: it returns { next, offset } until it is done. Used by
+  // "Load demo data", which needs several calls to stay within Forge's 25-second limit per call.
+  const runSteps = async (name, describeStep, done) => {
+    setBusy(true); setMessage(null);
+    try {
+      let payload = {};
+      for (let i = 0; i < 30; i += 1) {
+        const r = await invoke(name, payload);
+        if (r?.error) { setMessage({ type: 'error', text: r.error }); break; }
+        if (r?.done) { setMessage({ type: 'success', text: done(r) }); break; }
+        setMessage({ type: 'information', text: describeStep(r) });
+        payload = { step: r.next, offset: r.offset ?? 0 };
+      }
       await load();
     } catch (e) { setMessage({ type: 'error', text: String(e) }); }
     setBusy(false);
@@ -98,14 +116,18 @@ export const Board = ({ title, intro, adminActions }) => {
   const isQuick = (q) => JSON.stringify({ ...NO_FILTERS, ...q.f }) === JSON.stringify(filters);
   const setF = (k) => (v) => { setPair(null); setFilters((f) => ({ ...f, [k]: v })); };
   const nActive = activeFilterCount(filters);
+  const hot = all.filter((c) => c.confirmation === 'confirmed' && c.lifecycle !== 'fulfilled' && isHot(c))
+    .sort((a, b) => (b.urgency?.score ?? 0) - (a.urgency?.score ?? 0));
   const showProject = board?.scope.kind === 'global';
 
   const confirm = (c) => run('confirmCommitment', { id: c.id }, () => `Confirmed: ${c.statement}. It is now scored and escalated when needed.`);
   const recheck = (c) => run('reevaluateCommitment', { id: c.id }, () => `Re-checked ${c.deliverableIssueKey} against Jira.`);
   const rowOpts = { showProject, busy, onConfirm: confirm, onReevaluate: recheck };
+  // High and critical rows are highlighted wherever a commitments table appears.
   const table = (list, label) => (
     <DynamicTable head={commitmentHead(showProject)} rows={list.map((c) => commitmentRow(c, rowOpts))}
       rowsPerPage={15} label={label}
+      highlightedRowIndex={list.map((c, i) => (isHot(c) ? i : -1)).filter((i) => i >= 0)}
       emptyView={<Text>No commitments match the current filters.</Text>} />
   );
 
@@ -117,7 +139,7 @@ export const Board = ({ title, intro, adminActions }) => {
           <Button appearance="primary" iconBefore="add" isDisabled={busy || !board} onClick={() => setCreating({})}>New commitment</Button>
           <Button iconBefore="refresh" isDisabled={busy} onClick={() => run('reevaluateAll', undefined,
             (r) => `Re-evaluated ${r.count} commitment(s) against Jira${r.capped ? ' (first 100 only)' : ''}.`)}>Re-evaluate now</Button>
-          {adminActions && board?.isAdmin && adminActions({ busy, run })}
+          {adminActions && board?.isAdmin && adminActions({ busy, run, runSteps })}
         </ButtonGroup>
       </Inline>
       {intro && <Text>{intro}</Text>}
@@ -131,6 +153,30 @@ export const Board = ({ title, intro, adminActions }) => {
 
       {board && all.length > 0 && (
         <Stack space="space.200">
+          {/* Needs attention: high and critical commitments, whatever the filters say */}
+          {hot.length > 0 && (
+            <SectionMessage appearance={hot.some((c) => c.urgency.level === 'critical') ? 'error' : 'warning'}
+              title={`Needs attention: ${hot.length} high or critical commitment(s)`}>
+              <Stack space="space.100">
+                {hot.slice(0, 5).map((c) => {
+                  const t = teamsOf(c);
+                  return (
+                    <Inline key={c.id} space="space.100" alignBlock="center" shouldWrap>
+                      <UrgencyLozenge u={c.urgency} />
+                      {issueLink(c.deliverableIssueKey)}
+                      <Text>{`${t.provider.name} → ${t.recipient.name}, due ${c.committedDate}: ${reasonsOf(c).slice(0, 3).join(' · ')}`}</Text>
+                    </Inline>
+                  );
+                })}
+                <Inline space="space.100">
+                  <Button spacing="compact" onClick={() => { setPair(null); setFilters({ ...NO_FILTERS, minUrgency: 'high' }); setTab(1); }}>
+                    {`Show all ${hot.length}`}
+                  </Button>
+                </Inline>
+              </Stack>
+            </SectionMessage>
+          )}
+
           {/* quick filters */}
           <Inline space="space.100" shouldWrap>
             {quick.map((q) => (

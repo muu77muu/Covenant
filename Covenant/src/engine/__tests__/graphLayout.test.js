@@ -41,4 +41,16 @@ describe('graph model', () => {
   it('handles an empty graph', () => {
     expect(layoutGraph({ nodes: [], edges: [] })).toEqual({ nodes: [], edges: [], width: 0, height: 0 });
   });
+
+  it('draws one strand per commitment between the same teams, worst first, and flags hot teams', () => {
+    const g = layoutGraph(graphModel([
+      c('a', 'Payments', 'Mobile'),
+      c('b', 'Payments', 'Mobile', { risk: 'at_risk', urgency: { score: 80, level: 'critical' } }),
+    ]));
+    const e = g.edges[0];
+    expect(e.strands.map((s) => s.status)).toEqual(['at_risk', 'on_track']);
+    expect(new Set(e.strands.map((s) => s.path)).size).toBe(2);
+    expect(e.hotLevel).toBe('critical');
+    expect(g.nodes.find((n) => n.name === 'Payments')).toMatchObject({ hot: 1, hotLevel: 'critical' });
+  });
 });

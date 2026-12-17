@@ -30,9 +30,11 @@ export const Legend = () => (
   <Inline space="space.100" shouldWrap alignBlock="center">
     <Text>Arrow colour = most troubled promise:</Text>
     {STATUS_ORDER.map((s) => <StatusLozenge key={s} status={s} />)}
-    <Text>Dashed = not confirmed yet. Thicker = more promises.</Text>
+    <Text>One line per promise; dashed = not confirmed yet; thick and glowing = high or critical urgency; a red or orange ! on a team = it owes urgent promises.</Text>
   </Inline>
 );
+
+export const isHot = (c) => ['high', 'critical'].includes(c.urgency?.level);
 
 export const reasonsOf = (c) => {
   if (c.confirmation !== 'confirmed') return ['waiting for the owner or a project admin to confirm'];

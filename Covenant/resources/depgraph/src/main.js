@@ -51,12 +51,25 @@ function draw({ graph, selected } = {}) {
     const dim = sel.kind && sel.kind !== 'none' && !isSel;
     const g = el('g', { class: `edge s-${e.status}${isSel ? ' selected' : ''}${dim ? ' dim' : ''}`, tabindex: 0,
       role: 'button', 'aria-label': `${e.fromName} owes ${e.toName}: ${e.total} commitment(s)` }, edgeLayer);
-    el('path', { d: e.path, class: 'hit' }, g);   // wide invisible stroke, easier to click
-    el('path', { d: e.path, class: `line${e.status === 'proposed' ? ' dashed' : ''}`,
-      'stroke-width': Math.min(2 + e.total, 7), 'marker-end': `url(#arrow-${e.status})` }, g);
-    const label = el('g', { class: 'label' }, g);
-    const text = e.troubled ? `${e.total} · ${e.troubled} at risk` : String(e.total);
-    const w = 10 + text.length * 6.4;
+    // One strand per commitment: parallel arrows, each coloured by its own status. A strand is
+    // thicker and glows when that promise has high or critical urgency.
+    const hotLevel = (level) => level === 'critical' || level === 'high';
+    for (const st of e.strands ?? [{ path: e.path, status: e.status }]) {
+      const level = st.urgency?.level;
+      const sg = el('g', { class: `strand s-${st.status}${hotLevel(level) ? ` hot u-${level}` : ''}` }, g);
+      el('path', { d: st.path, class: 'hit' }, sg);   // wide invisible stroke, easier to click
+      el('path', { d: st.path, class: `line${st.status === 'proposed' ? ' dashed' : ''}`,
+        'marker-end': `url(#arrow-${st.status})` }, sg);
+      if (st.statement) {
+        title(sg, `${st.deliverableIssueKey}: ${st.statement}\n${LABEL[st.status] ?? st.status}, due ${st.committedDate}`
+          + `${level && level !== 'none' ? `\nUrgency: ${level} ${st.urgency.score}` : ''}`
+          + '\nClick to list this pair\'s commitments');
+      }
+    }
+    const label = el('g', { class: `label${hotLevel(e.hotLevel) ? ` hot u-${e.hotLevel}` : ''}` }, g);
+    const text = `${e.total}${e.troubled ? ` · ${e.troubled} at risk` : ''}`
+      + `${hotLevel(e.hotLevel) ? ` · ${e.hotLevel}` : ''}${e.extra ? ` · +${e.extra} more` : ''}`;
+    const w = 12 + text.length * 6.2;
     el('rect', { x: e.labelX - w / 2, y: e.labelY - 11, width: w, height: 18, rx: 9 }, label);
     el('text', { x: e.labelX, y: e.labelY + 2, 'text-anchor': 'middle' }, label).textContent = text;
     const counts = Object.entries(LABEL).filter(([s]) => e.counts[s]).map(([s, l]) => `${l}: ${e.counts[s]}`).join(', ');
@@ -82,7 +95,12 @@ function draw({ graph, selected } = {}) {
     el('text', { x: n.x + 16, y: n.y + 22, class: 'name' }, g).textContent = shorten(n.name, 20);
     const sub = `owes ${n.owes}${n.owesTroubled ? ` (${n.owesTroubled} at risk)` : ''} · waits on ${n.owed}`;
     el('text', { x: n.x + 16, y: n.y + 42, class: 'sub' }, g).textContent = shorten(sub, 30);
-    title(g, `${n.name}\nPromised to others: ${n.owes} (${n.owesTroubled} at risk or breached)\n`
+    if (n.hot) {   // red (critical) or orange (high) badge: this team owes urgent promises
+      const b = el('g', { class: `badge u-${n.hotLevel}` }, g);
+      el('circle', { cx: n.x + n.w - 4, cy: n.y + 4, r: 11 }, b);
+      el('text', { x: n.x + n.w - 4, y: n.y + 8, 'text-anchor': 'middle' }, b).textContent = n.hot > 1 ? `!${n.hot}` : '!';
+    }
+    title(g, `${n.name}${n.hot ? `\n${n.hot} high or critical promise(s) owed` : ''}\nPromised to others: ${n.owes} (${n.owesTroubled} at risk or breached)\n`
       + `Waiting on others: ${n.owed} (${n.owedTroubled} at risk or breached)\nClick to filter to this team`);
     const pick = () => events.emit(EVT.select, isSel ? { kind: 'none' } : { kind: 'team', team: n.id, name: n.name });
     g.addEventListener('click', pick);

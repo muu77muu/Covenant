@@ -46,3 +46,12 @@ export async function sendEscalation(c, e) {
   };
   return postComment(c.deliverableIssueKey, doc(...who, text(messages[e.kind] + urgency)));
 }
+
+// Asks the chosen owner to confirm a commitment someone else recorded for them (New commitment form).
+export async function requestConfirmation(c, requestedById) {
+  const by = requestedById ? [mention(requestedById), text(' recorded a commitment for ')] : [text('A commitment was recorded for ')];
+  return postComment(c.deliverableIssueKey, doc(
+    ...by, mention(c.ownerId),
+    text(`: "${c.statement}" (${c.providerTeam ?? 'your team'} → ${c.recipientTeam ?? 'another team'}, by ${c.committedDate}). `
+      + 'Please confirm or correct it in the Covenant panel on this issue. Until then it is shown as awaiting confirmation and is not scored.')));
+}

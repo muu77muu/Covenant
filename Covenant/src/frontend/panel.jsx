@@ -194,6 +194,12 @@ const Commitment = ({ c, me, onAction }) => {
           <Lozenge appearance={c.confirmation === 'confirmed' ? 'success' : 'moved'}>{c.confirmation}</Lozenge>
           {c.lifecycle && c.lifecycle !== 'open' && <Lozenge>{c.lifecycle}</Lozenge>}
         </Inline>
+        {['high', 'critical'].includes(c.urgency?.level) && c.confirmation === 'confirmed' && (
+          <SectionMessage appearance={c.urgency.level === 'critical' ? 'error' : 'warning'}
+            title={`${c.urgency.level === 'critical' ? 'Critical' : 'High'} urgency (${c.urgency.score}/100)`}>
+            <Text>{(c.urgency.factors ?? []).join(' · ')}</Text>
+          </SectionMessage>
+        )}
         <Text>{c.statement}</Text>
         <Text>To <Strong>{c.recipientTeam ?? 'unspecified team'}</Strong> by <Strong>{c.committedDate}</Strong>
           {c.forecast ? ` · forecast ${c.forecast.date} (${c.forecast.source})` : ''}</Text>

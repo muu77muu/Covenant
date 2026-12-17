@@ -10,10 +10,11 @@ const resolver = new Resolver();
 defineBoard(resolver, (context) => context.extension.project.key);   // getBoard, createCommitment, ...
 
 // Seeding creates Jira issues as the app, so it is limited to project administrators.
-resolver.define('seedDemo', async ({ context }) => {
+// Runs in steps (issues, commitments, evaluate in batches): see src/seed/seed.js.
+resolver.define('seedDemo', async ({ payload, context }) => {
   const projectKey = context.extension.project.key;
   if (!(await isProjectAdmin(projectKey))) return { error: 'Only project administrators can load demo data.' };
-  try { return await seed(projectKey, context.accountId); }
+  try { return await seed(projectKey, context.accountId, payload ?? {}); }
   catch (e) { return { error: String(e.message ?? e) }; }
 });
 

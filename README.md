@@ -109,34 +109,38 @@ Not entered: MCP and Marketplace bonuses.
    Approve the Teamwork Graph scopes when asked.
 2. Open any Jira software project you administer and choose **Covenant cross-team commitments** in the
    project sidebar.
-3. Click **Load demo data**. This creates four linked issues:
-   `Auth token service` → blocks → `Payment API` → blocks → `Mobile payment integration` → blocks → `Payment launch`,
-   each with a description of the team and why it matters, and three commitments between four teams:
-   - **Platform → Payments** (confirmed, critical): auth service promised for D+2. A comment on the issue
-     explains that a security-review fix moved its due date to D+3.
-   - **Payments → Mobile** (confirmed, high): Payment API promised for D+3, but it is due D+4 and waits on Platform.
-   - **Mobile → Marketing** (proposed): payment screens for launch assets by D+7, waiting to be confirmed.
+3. Click **Load demo data** (it loads in a few steps, about a minute). This creates the **Checkout v2**
+   pilot for a customer, Acme Retail, two weeks out: 20 linked Jira tasks owned by Security, Platform,
+   Payments, Data, Mobile, Web, SRE, QA, Compliance, Marketing, Support, Customer Success and Program
+   management, plus five outside parties: a payment vendor (PayGate), a partner bank (Northwind Bank),
+   a pen-test firm (Redline Security), the app store review and the customer. It also creates
+   16 commitments between them, with comments on the issues explaining each slip:
+   - **Security → Platform** (high): KMS signing keys were promised yesterday: **breached**.
+   - **PayGate → Payments** (high): the vendor's sandbox access is two days late.
+   - **Platform → Payments** (critical): the auth token service is **at risk** because of the key service.
+   - **Payments → Mobile** (two promises) and **Payments → Web**: at risk, because they wait on Platform.
+   - **Redline Security → Compliance** and **Mobile → Marketing**: proposals, waiting to be confirmed.
+   - **Compliance → Customer Success** and **Customer Success → Acme Retail** (critical): the end of the chain.
 
    Two confirmed decisions are added too (security review before customer release; mocks internal only).
+   Covenant posts reminder and escalation comments that @mention you as the owner and the project lead.
    **Clear demo data** removes all of it so the demo can be loaded again.
-4. The project page immediately shows both confirmed commitments **At risk**, most urgent first, with
-   plain-language reasons ("forecast is 1 day(s) after the committed date", "depends on an at-risk
-   commitment from Platform"). Covenant also posts reminder comments that @mention you as the owner.
-   Open **Mobile payment integration** and confirm the Mobile → Marketing commitment in the
-   **Covenant commitments & decisions** panel to see a proposal become tracked.
-5. On the **Map** tab, the four teams appear left to right, Platform → Payments → Mobile → Marketing, with
-   arrows coloured by their most troubled promise (the Mobile → Marketing arrow is dashed: not confirmed yet).
-   Click a team to filter every tab to it; click an arrow to list its commitments. Try the quick filters
-   (**At risk or breached**, **Due within 7 days**), confirm the proposal from the **Commitments** tab, or add
-   one with **New commitment**. **Apps → Covenant team dependencies** in the top bar shows the same board
-   across all projects.
+4. **Needs attention** lists the high and critical commitments, with plain-language reasons ("depends on an
+   at-risk commitment from Platform"). They are also highlighted in every table and on the issue panel.
+5. On the **Map** tab, teams run left to right from Security to Acme Retail. Each promise is its own arrow,
+   coloured by status: dashed = not confirmed yet, thick and glowing = high or critical urgency, and a
+   red or orange **!** on a team = it owes urgent promises. Click a team to filter every tab to it; click an
+   arrow to list its commitments. Try the quick filters, confirm a proposal from the **Commitments** tab,
+   or click **New commitment**: pick a deliverable from the suggestions (or type any key), and Covenant
+   reads the deadlines of every task waiting on it, suggests a committed date that keeps them on time,
+   shows which tasks a later date would make late, and, if you do not confirm it yourself, @mentions the
+   person you choose from the space to confirm it. **Apps → Covenant team dependencies** shows the same
+   board across all projects.
 6. Open Rovo chat, pick **Covenant Commitments Agent** and ask:
-   - "Investigate the risk on PAY-1" (use the Payment API's issue key)
+   - "Investigate the risk on the Payment API task" (use its issue key)
    - "What does Platform owe, and what is at risk?"
    - "Find a recovery plan that respects our decisions"
-
-   The demo commitment is **high** criticality and due in 3 days, so the panel shows its urgency with
-   reasons, and Covenant posts a reminder comment that @mentions the owner (you).
+   - "Which promises does the Acme Retail pilot depend on, and which are at risk?"
 
    Expected result: releasing to customers before security review → **CONFLICT** (blocked by the
    security decision). Decoupling Mobile with internal-only mock endpoints → **ALLOWED** and lowers the
