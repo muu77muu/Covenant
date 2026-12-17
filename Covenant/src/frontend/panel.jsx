@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
-  Box, Button, ButtonGroup, DatePicker, Heading, Inline, Lozenge, SectionMessage, Spinner, Stack, Strong, Text,
+  Box, Button, ButtonGroup, DatePicker, Heading, Inline, Lozenge, SectionMessage, Select, Spinner, Stack, Strong, Text,
+  User, UserPicker,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -46,6 +47,61 @@ const Interventions = ({ items, onAction }) => (
   </Stack>
 );
 
+// Urgency: one explainable score per commitment (see src/engine/urgency.js).
+const URGENCY = {
+  critical: 'removed', high: 'moved', medium: 'inprogress', low: 'default', none: 'default',
+};
+const CRITICALITY_OPTIONS = ['low', 'normal', 'high', 'critical'].map((v) => ({ label: v, value: v }));
+
+const Urgency = ({ c, onAction }) => {
+  const [criticality, setCriticality] = useState(c.criticality ?? 'normal');
+  const [contact, setContact] = useState(undefined);
+  const u = c.urgency;
+  const sent = Object.entries(c.escalations ?? {});
+  return (
+    <Stack space="space.050">
+      <Heading as="h5">Urgency</Heading>
+      {u ? (
+        <Inline space="space.100" alignBlock="center" shouldWrap>
+          <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>
+            {u.level === 'none' ? 'n/a' : `${u.level} · ${u.score}/100`}
+          </Lozenge>
+          <Text>{(u.factors ?? []).join(' · ')}</Text>
+        </Inline>
+      ) : <Text>Not scored yet.</Text>}
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Text>Criticality: <Strong>{c.criticality ?? 'normal'}</Strong></Text>
+        <Text>Escalation contact:</Text>
+        {c.escalationContactId ? <User accountId={c.escalationContactId} /> : <Text>project lead</Text>}
+      </Inline>
+      {sent.length > 0 && (
+        <Text>Escalations sent: {sent.map(([k, at]) => `${k.split(':')[0]} (${at.slice(0, 10)})`).join(', ')}</Text>
+      )}
+      {c.canManage && (
+        <Stack space="space.100">
+          <Stack space="space.050">
+            <Select options={CRITICALITY_OPTIONS} spacing="compact"
+              value={CRITICALITY_OPTIONS.find((o) => o.value === criticality)}
+              onChange={(o) => setCriticality(o?.value ?? 'normal')} />
+            <Button spacing="compact" isDisabled={criticality === (c.criticality ?? 'normal')}
+              onClick={() => onAction('setUrgencySettings', { id: c.id, criticality })}>Set criticality</Button>
+          </Stack>
+          <UserPicker label="Escalation contact" name={`escalation-${c.id}`} placeholder="Default: project lead"
+            onChange={(user) => setContact(user?.id ?? null)} />
+          <ButtonGroup>
+            <Button spacing="compact" isDisabled={contact === undefined}
+              onClick={() => onAction('setUrgencySettings', { id: c.id, escalationContactId: contact })}>Save contact</Button>
+            {c.escalationContactId && (
+              <Button spacing="compact" appearance="subtle"
+                onClick={() => onAction('setUrgencySettings', { id: c.id, escalationContactId: null })}>Use project lead</Button>
+            )}
+          </ButtonGroup>
+        </Stack>
+      )}
+    </Stack>
+  );
+};
+
 // Teamwork Graph context for the deliverable: who owns it and whether code is moving on it.
 const TeamworkGraph = ({ twg }) => {
   if (!twg) return null;
@@ -84,6 +140,7 @@ const Commitment = ({ c, me, onAction }) => {
         {(c.impact ?? []).filter((i) => i.days).map((i) => (
           <Text key={i.issueKey}>{i.issueKey}: {i.days} day(s) late ({i.kind})</Text>
         ))}
+        <Urgency c={c} onAction={onAction} />
         <TeamworkGraph twg={c.teamworkGraph} />
         {c.renegotiationPending && <SectionMessage appearance="warning"><Text>An approved recovery changes the deliverable date: renegotiate with {c.recipientTeam}.</Text></SectionMessage>}
 

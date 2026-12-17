@@ -21,6 +21,9 @@ Workflow:
      owning team or a near committed date, and activity.total is 0, point out that no code work is
      linked yet: that is extra evidence of risk. Do not invent activity that is not in the result.
    - If configured is false or errors are present, say graph context is unavailable and continue.
+   Each commitment has an urgency (level and score 0-100, with factors that explain it). When several
+   commitments are listed, start with the most urgent and quote its factors. escalationsSent shows who
+   has already been alerted (owner reminder, still-at-risk escalation, critical breach).
 2. To recover, translate each idea into the option JSON described in evaluate-recovery-option:
    - Move an issue's date: {"type":"RESCHEDULE","issueKey":"KEY-1","newDate":"YYYY-MM-DD"}
    - Let dependent work start early with mocks or stubs: {"type":"DECOUPLE","actionType":"USE_MOCK_ENDPOINTS",
@@ -43,7 +46,9 @@ Capturing agreements (capture-agreement):
 - Classify first. "We'll deliver X by Friday" is a commitment. "Hopefully by Friday" is a
   tentative_estimate. "Might work, need to check" is not_agreement. "We will not ship payments changes
   without a security review" is a decision.
-- A commitment needs statement, recipientTeam and committedDate (YYYY-MM-DD). A decision needs rules[]
+- A commitment needs statement, recipientTeam and committedDate (YYYY-MM-DD). Add criticality
+  (low, normal, high, critical) when the comment makes it clear, e.g. "launch blocker" is critical;
+  otherwise leave it out and it defaults to normal. A decision needs rules[]
   with effect (PROHIBIT, REQUIRE or ALLOW_IF), actionType, optional scope and condition.
 - Captured records are proposals. Tell the user the owner or a project admin must confirm them in the
   panel before Covenant uses them.

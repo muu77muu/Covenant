@@ -32,6 +32,7 @@ real dependency chain and only proposes recoveries that pass the team's own rule
 | **Capture** | The Rovo agent reads a Jira comment and classifies it as a commitment, a decision, a tentative estimate or not an agreement. Commitments and decisions are saved as *proposals*. |
 | **Confirm** | The owner or a project admin confirms each proposal in the issue panel. Covenant ignores unconfirmed records, so the AI can never create an obligation on its own. |
 | **Monitor** | Covenant follows "Blocks" links up to 3 hops to see how a late issue delays the work that depends on it. It re-checks risk on every issue or link change and once a day, and posts a Jira comment when a commitment becomes at risk. |
+| **Prioritize and escalate** | Each commitment gets an **urgency score** (0–100: critical, high, medium or low) from its criticality, days left, slip, downstream impact and risk state, with the reasons spelled out. The project page sorts by it. Escalations are Jira comments that @mention the person, so Jira notifies them: the owner 5 days before the date, the escalation contact (the project lead unless set) when a commitment is still at risk after 24 hours with no approved fix, and when a high or critical commitment is breached. Each fires once. |
 | **Investigate** | Ask the agent "why is this at risk?". It explains the forecast, the slip, the downstream issues that become late and the decisions that apply. Teamwork Graph adds the owning team and the branches, commits and builds linked to the deliverable, so "due in 2 days, no code linked yet" shows up as evidence. |
 | **Recover** | The agent tries up to 4 recovery options (reschedule, decouple with mocks, request approval, reduce scope, release). A rules engine checks each option against the confirmed decisions, and a simulation checks whether it actually reduces lateness. Only options that pass both checks can be proposed. |
 | **Approve and execute** | A person with edit rights approves the proposal in the panel. Execution creates a linked follow-up task and a comment, and records the change on the commitment. It never moves the committed date: that needs the recipient team's agreement. |
@@ -68,10 +69,10 @@ Covenant is built only on **Forge** (UI Kit, Node.js 22 runtime, Forge storage) 
 |---|---|
 | `rovo:agent` (Covenant Commitments Agent) | Conversational agent: capture, investigate, recover |
 | `action` × 5 | Rovo actions the agent calls: `capture-agreement`, `investigate-risk`, `evaluate-recovery-option`, `submit-recovery-proposal`, `execute-approved-recovery` |
-| `jira:issuePanel` | "Covenant commitments & decisions" panel: confirm, set forecast, approve/reject proposals |
-| `jira:projectPage` | "Covenant cross-team commitments": every commitment in the project, riskiest first, with demo-data loader |
+| `jira:issuePanel` | "Covenant commitments & decisions" panel: confirm, set forecast, urgency with reasons, set criticality and escalation contact, approve/reject proposals |
+| `jira:projectPage` | "Covenant cross-team commitments": every commitment in the project, most urgent first, with demo-data loader |
 | `trigger` | Re-evaluates risk on Jira issue, comment and issue-link events |
-| `scheduledTrigger` | Daily re-evaluation (deadlines passing, forecasts going stale) |
+| `scheduledTrigger` | Daily re-evaluation and escalations (deadlines approaching or passing, forecasts going stale) |
 | Forge custom entities (KVS) | Commitments, decisions, proposals and approvals |
 | Teamwork Graph API (`requestTeamworkGraph`) | Two persisted Cypher queries per deliverable: owning team, linked code activity |
 
@@ -115,6 +116,9 @@ Not entered: MCP and Marketplace bonuses.
 5. Open Rovo chat, pick **Covenant Commitments Agent** and ask:
    - "Investigate the risk on PAY-1" (use the Payment API's issue key)
    - "Find a recovery plan that respects our decisions"
+
+   The demo commitment is **high** criticality and due in 3 days, so the panel shows its urgency with
+   reasons, and Covenant posts a reminder comment that @mentions the owner (you).
 
    Expected result: releasing to customers before security review → **CONFLICT** (blocked by the
    security decision). Decoupling Mobile with internal-only mock endpoints → **ALLOWED** and lowers the
@@ -179,7 +183,8 @@ Wait about a minute after registering before the queries can be called.
 Code layout (`Covenant/src`):
 
 - `engine/`: logic with no Forge calls: decision rules (`rules.js`), dependency propagation
-  (`dependencies.js`), risk (`risk.js`), what-if simulation (`simulate.js`)
+  (`dependencies.js`), risk (`risk.js`), what-if simulation (`simulate.js`), urgency and
+  escalation policy (`urgency.js`)
 - `actions/`: Rovo action handlers
 - `resolvers/`, `frontend/`: issue panel and project page (UI Kit)
 - `execution/`: approval binding and resumable, step-by-step execution
@@ -195,6 +200,9 @@ Code layout (`Covenant/src`):
   date. Remaining work comes from the time-tracking estimate.
 - Only Jira "Blocks" links are followed, up to 3 hops.
 - Recovery execution creates a follow-up task. It does not edit due dates or scope directly.
+- Escalations run on Jira events and in the daily job, so a time-based one (for example 24 hours at
+  risk) can fire up to a day late. Thresholds are Forge variables: `ESCALATION_REMINDER_DAYS`
+  (default 5) and `ESCALATION_AT_RISK_HOURS` (default 24; set it to 0 to demo the escalation).
 - Teamwork Graph context is shown only when someone views the panel or asks the agent. Background
   jobs run as the app, and Teamwork Graph only accepts calls made as a user. Activity counts stop at
   25 results per query (shown as `25+`).

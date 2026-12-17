@@ -56,8 +56,8 @@ modules:
       function: act-investigate
       actionVerb: GET
       description: Returns risk state, reasons, affected work and governing decisions
-        for a Jira issue, plus Teamwork Graph context for each deliverable (owning
-        team and linked branches, commits and builds).
+        for a Jira issue, with each commitment's urgency score and escalations sent,
+        plus Teamwork Graph context (owning team, linked branches, commits, builds).
       inputs:
         issueKey:
           {
@@ -100,8 +100,8 @@ modules:
             title: Proposal,
             type: string,
             required: false,
-            description: "JSON with statement, recipientTeam, committedDate, or rules[] for
-              decisions"
+            description: "JSON with statement, recipientTeam, committedDate, optional
+              criticality (low|normal|high|critical), or rules[] for decisions"
           }
     - key: evaluate-recovery-option
       name: Evaluate recovery option

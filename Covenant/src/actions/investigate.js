@@ -4,6 +4,7 @@ import { recordsForIssue, getCommitment, activeDecisions, putCommitment, putDeci
 import { redact } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { deliveryContext } from '../adapters/teamworkGraph.js';
+import { CRITICALITY } from '../engine/urgency.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const RULE_EFFECTS = ['PROHIBIT', 'REQUIRE', 'ALLOW_IF'];
@@ -43,6 +44,8 @@ export async function investigateCore(issueKey, accountId, cloudId) {
     deliverableIssueKey: c.deliverableIssueKey, committedDate: c.committedDate,
     confirmation: c.confirmation, lifecycle: c.lifecycle, risk: c.risk, reasons: c.riskReasons ?? [],
     forecast: c.forecast ?? null, affectedWork: c.impact ?? [], renegotiationPending: Boolean(c.renegotiationPending),
+    criticality: c.criticality ?? 'normal', urgency: c.urgency ?? null,
+    escalationsSent: Object.keys(c.escalations ?? {}),
   });
   return {
     issueKey,
@@ -95,6 +98,9 @@ export async function captureCore(p, accountId) {
     case 'commitment': {
       if (!proposal.statement) throw new Error('a commitment needs a statement');
       if (!ISO_DATE.test(proposal.committedDate ?? '')) throw new Error('a commitment needs committedDate as YYYY-MM-DD');
+      if (proposal.criticality !== undefined && !CRITICALITY.includes(proposal.criticality)) {
+        throw new Error(`criticality must be one of ${CRITICALITY.join(', ')}`);
+      }
       const c = { ...base, id: `cmt-${randomUUID()}`, type: 'commitment', statement: proposal.statement,
         recipientTeam: proposal.recipientTeam ?? null, committedDate: proposal.committedDate,
         deliverableIssueKey: p.issueKey, dependentIssueKeys: proposal.dependentIssueKeys ?? [],

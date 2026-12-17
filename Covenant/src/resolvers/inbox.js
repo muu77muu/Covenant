@@ -11,8 +11,10 @@ const ORDER = { at_risk: 0, unknown: 1, on_track: 2 };
 
 resolver.define('getInbox', async ({ context }) => {
   const projectKey = context.extension.project.key;
+  // Most urgent first (see engine/urgency.js), then riskiest, then soonest due.
   const commitments = (await redact(await commitmentsForProject(projectKey)))
-    .sort((a, b) => (ORDER[a.risk] ?? 3) - (ORDER[b.risk] ?? 3)
+    .sort((a, b) => (b.urgency?.score ?? -1) - (a.urgency?.score ?? -1)
+      || (ORDER[a.risk] ?? 3) - (ORDER[b.risk] ?? 3)
       || String(a.committedDate ?? '').localeCompare(String(b.committedDate ?? '')));
   return { projectKey, commitments, isAdmin: await isProjectAdmin(projectKey) };
 });

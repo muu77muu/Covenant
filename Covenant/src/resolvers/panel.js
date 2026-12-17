@@ -8,6 +8,7 @@ import { redact, canConfirm } from '../adapters/permissions.js';
 import { evaluateOptionCore, submitProposalCore } from '../actions/core.js';
 import { approve } from '../execution/approve.js';
 import { deliveryContext, cloudIdFrom } from '../adapters/teamworkGraph.js';
+import { CRITICALITY } from '../engine/urgency.js';
 
 // Backend for the "Covenant" issue panel (src/frontend/panel.jsx).
 // Resolvers run as the app, so every mutating call checks the user's authority explicitly.
@@ -46,9 +47,14 @@ resolver.define('getPanel', async ({ context }) => {
     twg[key] = await deliveryContext({ cloudId, issueKey: key,
       issueId: key === issueKey ? context.extension.issue.id : undefined });
   }
+  const shown = [];
+  for (const c of visible) {
+    shown.push(c.restricted ? c : { ...c, teamworkGraph: twg[c.deliverableIssueKey],
+      canManage: await canConfirm(context.accountId, c) });   // may set criticality / escalation contact
+  }
   return {
     issueKey, accountId: context.accountId,
-    commitments: visible.map((c) => (c.restricted ? c : { ...c, teamworkGraph: twg[c.deliverableIssueKey] })),
+    commitments: shown,
     decisions: await redact(decisions),
   };
 });
@@ -80,6 +86,26 @@ resolver.define('setForecast', async ({ payload, context }) => {
   Object.assign(c, { forecastDate: payload.date, forecastSource: 'owner', forecastUpdatedAt: new Date().toISOString() });
   await putCommitment(c);
   return reevaluate(c.id);
+});
+
+// Sets how critical a commitment is and who receives its escalations (default: the project lead).
+// Same authority as confirming: the owner, or a project administrator acting as delegate.
+resolver.define('setUrgencySettings', async ({ payload, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  if (!c) return { error: 'not_found' };
+  if (!(await canConfirm(context.accountId, c))) return { error: 'not_authorized' };
+  if (payload.criticality !== undefined) {
+    if (!CRITICALITY.includes(payload.criticality)) return { error: `criticality must be one of ${CRITICALITY.join(', ')}` };
+    c.criticality = payload.criticality;
+  }
+  if (payload.escalationContactId !== undefined) {
+    if (payload.escalationContactId !== null && typeof payload.escalationContactId !== 'string') {
+      return { error: 'escalationContactId must be an account id or null' };
+    }
+    c.escalationContactId = payload.escalationContactId;   // null = fall back to the project lead
+  }
+  await putCommitment(c);
+  return reevaluate(c.id);   // urgency depends on criticality
 });
 
 // Errors are returned rather than thrown so the panel can show them.
