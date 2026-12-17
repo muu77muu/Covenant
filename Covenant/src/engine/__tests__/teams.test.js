@@ -72,3 +72,33 @@ describe('upstream risk in urgency', () => {
     expect(u.factors).toContain('depends on an at-risk commitment from Platform');
   });
 });
+
+import { filterCommitments, activeFilterCount } from '../teams.js';
+describe('filters', () => {
+  const list = [platform, payments, payments2, proposal].map((x) => ({ ...x, projectKey: x.id === 'p' ? 'PLAT' : 'PAY' }));
+  const ids = (f) => filterCommitments(list, f, '2026-12-10').map((c) => c.id);
+
+  it('shows everything by default', () => { expect(ids({})).toEqual(['p', 'y', 'y2', 'x']); });
+  it('filters by team on either side, case-insensitively', () => {
+    expect(ids({ team: 'payments' })).toEqual(['p', 'y', 'y2']);
+    expect(ids({ team: 'Mobile' })).toEqual(['y', 'y2', 'x']);
+  });
+  it('filters by status, urgency, project and proposals', () => {
+    expect(ids({ statuses: ['at_risk', 'breached'] })).toEqual(['p', 'y2']);
+    expect(ids({ minUrgency: 'medium' })).toEqual(['p', 'y']);
+    expect(ids({ project: 'PLAT' })).toEqual(['p']);
+    expect(ids({ includeProposed: false })).toEqual(['p', 'y', 'y2']);
+  });
+  it('filters by due window and overdue', () => {
+    expect(ids({ due: 'overdue' })).toEqual(['y2']);
+    expect(ids({ due: '7' })).toEqual(['p', 'y2']);
+  });
+  it('searches statement, issue keys and team names', () => {
+    expect(ids({ search: 'auth-1' })).toEqual(['p']);
+    expect(ids({ search: 'web' })).toEqual(['x']);
+  });
+  it('counts active filters', () => {
+    expect(activeFilterCount({})).toBe(0);
+    expect(activeFilterCount({ team: 'X', statuses: ['at_risk'], includeProposed: false })).toBe(3);
+  });
+});

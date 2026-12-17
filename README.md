@@ -71,8 +71,9 @@ Covenant is built only on **Forge** (UI Kit, Node.js 22 runtime, Forge storage) 
 | `rovo:agent` (Covenant Commitments Agent) | Conversational agent: capture, investigate, recover |
 | `action` × 6 | Rovo actions the agent calls: `capture-agreement`, `investigate-risk`, `evaluate-recovery-option`, `submit-recovery-proposal`, `execute-approved-recovery`, `get-team-dependencies` |
 | `jira:issuePanel` | "Covenant commitments & decisions" panel: confirm, set forecast, urgency with reasons, set criticality and escalation contact, approve/reject proposals |
-| `jira:projectPage` | "Covenant cross-team commitments": every commitment in the project, most urgent first, with demo-data load and clear |
-| `jira:globalPage` | "Covenant team dependencies": who owes whom across all projects, per-team totals, commitment chains, chart |
+| `jira:projectPage` | "Covenant cross-team commitments": the operator board for one project: visual dependency map, filters, commitments table with Confirm and Re-check, **New commitment** form, team pairs, teams and chains; demo-data load and clear |
+| `jira:globalPage` | "Covenant team dependencies": the same operator board across all projects, with a project filter |
+| UI Kit `Frame` | The visual dependency map: an SVG graph (`resources/depgraph`) inside both pages, wired to the filters through the Events API |
 | `trigger` | Re-evaluates risk on Jira issue, comment and issue-link events |
 | `scheduledTrigger` | Daily re-evaluation and escalations (deadlines approaching or passing, forecasts going stale) |
 | Forge custom entities (KVS) | Commitments, decisions, proposals and approvals |
@@ -123,8 +124,12 @@ Not entered: MCP and Marketplace bonuses.
    commitment from Platform"). Covenant also posts reminder comments that @mention you as the owner.
    Open **Mobile payment integration** and confirm the Mobile → Marketing commitment in the
    **Covenant commitments & decisions** panel to see a proposal become tracked.
-5. Open **Apps → Covenant team dependencies** in the top bar: Platform → Payments → Mobile → Marketing,
-   with counts, the chart and the chains.
+5. On the **Map** tab, the four teams appear left to right, Platform → Payments → Mobile → Marketing, with
+   arrows coloured by their most troubled promise (the Mobile → Marketing arrow is dashed: not confirmed yet).
+   Click a team to filter every tab to it; click an arrow to list its commitments. Try the quick filters
+   (**At risk or breached**, **Due within 7 days**), confirm the proposal from the **Commitments** tab, or add
+   one with **New commitment**. **Apps → Covenant team dependencies** in the top bar shows the same board
+   across all projects.
 6. Open Rovo chat, pick **Covenant Commitments Agent** and ask:
    - "Investigate the risk on PAY-1" (use the Payment API's issue key)
    - "What does Platform owe, and what is at risk?"
@@ -164,6 +169,7 @@ Replace these before submitting:
 ```bash
 cd Covenant
 npm install
+npm run build          # bundles the dependency-map frame into resources/depgraph/build (npm run deploy does this too)
 npm test               # rules engine, dependency, risk and Teamwork Graph adapter tests (vitest)
 forge lint
 forge deploy --non-interactive -e development --approve MAJOR_VERSION_RULE   # scopes changed → major version
@@ -199,7 +205,9 @@ Code layout (`Covenant/src`):
   (`dependencies.js`), risk (`risk.js`), what-if simulation (`simulate.js`), urgency and
   escalation policy (`urgency.js`)
 - `actions/`: Rovo action handlers
-- `resolvers/`, `frontend/`: issue panel and project page (UI Kit)
+- `resolvers/`, `frontend/`: issue panel, project page and global page (UI Kit). Both pages render the
+  shared operator board (`frontend/board/`, backend `resolvers/board.js`); the map layout is pure
+  (`engine/graphLayout.js`) and is drawn by `../resources/depgraph` inside a UI Kit `Frame`
 - `execution/`: approval binding and resumable, step-by-step execution
 - `triggers/`: event, daily and notification jobs
 - `adapters/`: Jira REST, Teamwork Graph, permissions and storage

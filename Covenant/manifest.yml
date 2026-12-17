@@ -200,6 +200,8 @@ resources:
   - { key: panel, path: src/frontend/panel.jsx }
   - { key: inbox, path: src/frontend/inbox.jsx }
   - { key: teammap, path: src/frontend/teammap.jsx }
+  # Visual dependency map drawn inside a UI Kit Frame (build with `npm run build`)
+  - { key: depgraph, path: resources/depgraph/build }
   - { key: agent-prompt, path: prompts }
 permissions:
   scopes:

@@ -6,9 +6,10 @@
   "scripts": {
     "test": "vitest run",
     "lint": "forge lint",
-    "deploy": "forge deploy --non-interactive -e development",
+    "deploy": "npm run build && forge deploy --non-interactive -e development",
     "tunnel": "node scripts/forge-env.mjs tunnel",
-    "env:push": "node scripts/forge-env.mjs push"
+    "env:push": "node scripts/forge-env.mjs push",
+    "build": "node scripts/build-map.mjs"
   },
   "dependencies": {
     "@forge/api": "^8.6.1",
@@ -19,6 +20,7 @@
     "react": "^18.3.1"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "vitest": "^5.1.2"
   }
 }

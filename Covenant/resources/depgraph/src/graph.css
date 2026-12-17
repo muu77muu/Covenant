@@ -1,0 +1,33 @@
+/* Colours use Atlassian design tokens when the host provides them, with light-theme fallbacks. */
+html, body { margin: 0; padding: 0; background: transparent; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12px;
+  color: var(--ds-text, #172b4d); }
+.map { overflow-x: auto; padding: 4px 0; }
+.map svg { display: block; }
+.empty { color: var(--ds-text-subtle, #44546f); padding: 24px 8px; }
+
+.s-breached  { --c: var(--ds-border-danger, #c9372c); }
+.s-at_risk   { --c: var(--ds-border-warning, #e06c00); }
+.s-unknown   { --c: var(--ds-border-bold, #7d818a); }
+.s-proposed  { --c: var(--ds-border-discovery, #8270db); }
+.s-on_track  { --c: var(--ds-border-success, #22a06b); }
+.s-delivered { --c: var(--ds-border-information, #1d7afc); }
+
+.arrowhead { fill: var(--c); }
+.edge { cursor: pointer; outline: none; }
+.edge .hit { fill: none; stroke: transparent; stroke-width: 16; }
+.edge .line { fill: none; stroke: var(--c); opacity: 0.85; }
+.edge .line.dashed { stroke-dasharray: 6 5; }
+.edge:hover .line, .edge:focus .line, .edge.selected .line { opacity: 1; filter: drop-shadow(0 0 2px var(--c)); }
+.edge .label rect { fill: var(--ds-surface-raised, #fff); stroke: var(--c); stroke-width: 1; }
+.edge .label text { fill: var(--ds-text, #172b4d); font-size: 11px; font-weight: 600; }
+
+.node { cursor: pointer; outline: none; }
+.node .box { fill: var(--ds-surface-raised, #fff); stroke: var(--ds-border, #d0d4db); stroke-width: 1; }
+.node .stripe { fill: var(--c); }
+.node .name { fill: var(--ds-text, #172b4d); font-size: 13px; font-weight: 600; }
+.node .sub { fill: var(--ds-text-subtle, #44546f); font-size: 11px; }
+.node:hover .box, .node:focus .box { stroke: var(--ds-border-focused, #388bff); stroke-width: 2; }
+.node.selected .box { stroke: var(--ds-border-selected, #0c66e4); stroke-width: 2.5; }
+
+.dim { opacity: 0.25; }

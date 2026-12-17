@@ -1,30 +1,13 @@
 import Resolver from '@forge/resolver';
-import { commitmentsForProject } from '../adapters/store.js';
-import { redact, isProjectAdmin } from '../adapters/permissions.js';
-import { reevaluate } from '../triggers/evaluate.js';
+import { isProjectAdmin } from '../adapters/permissions.js';
+import { defineBoard } from './board.js';
 import { seed, clearDemo } from '../seed/seed.js';
 
-// Backend for the "Covenant commitments" project page (src/frontend/inbox.jsx).
+// Backend for the "Covenant cross-team commitments" project page (src/frontend/inbox.jsx):
+// the operator board scoped to this project, plus demo data for administrators.
 
 const resolver = new Resolver();
-const ORDER = { at_risk: 0, unknown: 1, on_track: 2 };
-
-resolver.define('getInbox', async ({ context }) => {
-  const projectKey = context.extension.project.key;
-  // Most urgent first (see engine/urgency.js), then riskiest, then soonest due.
-  const commitments = (await redact(await commitmentsForProject(projectKey)))
-    .sort((a, b) => (b.urgency?.score ?? -1) - (a.urgency?.score ?? -1)
-      || (ORDER[a.risk] ?? 3) - (ORDER[b.risk] ?? 3)
-      || String(a.committedDate ?? '').localeCompare(String(b.committedDate ?? '')));
-  return { projectKey, commitments, isAdmin: await isProjectAdmin(projectKey) };
-});
-
-// Re-evaluates every commitment in the project now instead of waiting for the daily job.
-resolver.define('refresh', async ({ context }) => {
-  const projectKey = context.extension.project.key;
-  for (const c of await commitmentsForProject(projectKey)) await reevaluate(c.id);
-  return { ok: true };
-});
+defineBoard(resolver, (context) => context.extension.project.key);   // getBoard, createCommitment, ...
 
 // Seeding creates Jira issues as the app, so it is limited to project administrators.
 resolver.define('seedDemo', async ({ context }) => {

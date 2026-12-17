@@ -1,12 +1,9 @@
 import Resolver from '@forge/resolver';
-import { teamMapCore } from '../actions/teams.js';
+import { defineBoard } from './board.js';
 
-// Backend for the "Covenant team dependencies" global page (src/frontend/teammap.jsx).
+// Backend for the "Covenant team dependencies" global page (src/frontend/teammap.jsx):
+// the operator board across every project.
 const resolver = new Resolver();
-
-resolver.define('getTeamMap', async () => {
-  try { return await teamMapCore(); }
-  catch (e) { return { error: String(e.message ?? e) }; }
-});
+defineBoard(resolver, () => null);
 
 export const handler = resolver.getDefinitions();

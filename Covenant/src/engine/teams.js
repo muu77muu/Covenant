@@ -131,3 +131,56 @@ export function mapForTeam(map, name) {
       || teamKey(ch.downstream.recipient) === k),
   };
 }
+
+// ---------- filters (shared by the project page and the team dependencies page) ----------
+
+const URGENCY_RANK = { none: 0, low: 1, medium: 2, high: 3, critical: 4 };
+const DAY_MS = 86_400_000;
+const daysUntil = (today, date) => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS);
+
+// Default filters: everything visible.
+export const NO_FILTERS = Object.freeze({
+  team: null, statuses: [], minUrgency: null, due: null, search: '', project: null, includeProposed: true,
+});
+
+// Keeps the commitments that match every active filter.
+//   team:            team name; matches the providing or the waiting team
+//   statuses:        any of statusOf() values; empty = all
+//   minUrgency:      'low' | 'medium' | 'high' | 'critical' (at least this urgent)
+//   due:             'overdue' | '7' | '14' | '30' (due within N days, or overdue); delivered ones excluded
+//   search:          text found in the statement, an issue key, or a team name
+//   project:         project key
+//   includeProposed: false hides commitments that are not confirmed yet
+export function filterCommitments(commitments, filters = NO_FILTERS, today = new Date().toISOString().slice(0, 10)) {
+  const f = { ...NO_FILTERS, ...filters };
+  const team = f.team ? teamKey(f.team) : null;
+  const search = String(f.search ?? '').trim().toLowerCase();
+  return commitments.filter((c) => {
+    if (c.restricted) return false;
+    const status = statusOf(c);
+    if (!f.includeProposed && status === 'proposed') return false;
+    if (f.statuses?.length && !f.statuses.includes(status)) return false;
+    if (f.project && c.projectKey !== f.project) return false;
+    const { provider, recipient } = teamsOf(c);
+    if (team && teamKey(provider.name) !== team && teamKey(recipient.name) !== team) return false;
+    if (f.minUrgency && (URGENCY_RANK[c.urgency?.level ?? 'none'] ?? 0) < URGENCY_RANK[f.minUrgency]) return false;
+    if (f.due) {
+      if (!c.committedDate || ['delivered', 'proposed'].includes(status)) return false;
+      const left = daysUntil(today, c.committedDate);
+      if (f.due === 'overdue' ? left >= 0 : left > Number(f.due)) return false;
+    }
+    if (search) {
+      const hay = [c.statement, c.deliverableIssueKey, ...(c.dependentIssueKeys ?? []), provider.name, recipient.name]
+        .filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+}
+
+// Counts how many filters are active, for the "Clear filters (n)" button.
+export const activeFilterCount = (filters) => {
+  const f = { ...NO_FILTERS, ...filters };
+  return [f.team, f.statuses?.length, f.minUrgency, f.due, String(f.search ?? '').trim(), f.project,
+    f.includeProposed === false].filter(Boolean).length;
+};
