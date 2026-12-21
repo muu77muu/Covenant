@@ -19,7 +19,7 @@ describe('graph model', () => {
 
   it('picks the worst status', () => {
     expect(worstStatus({ on_track: 2, breached: 1 })).toBe('breached');
-    expect(worstStatus({})).toBe('unknown');
+    expect(worstStatus({})).toBe('on_track');
   });
 
   it('lays providers out left of the teams waiting on them', () => {
@@ -32,31 +32,72 @@ describe('graph model', () => {
     expect(g.width).toBeGreaterThan(0);
   });
 
-  it('terminates on cycles and draws the back arrow as a loop', () => {
+  it('gathers a loop into one framed group with no backward arrows', () => {
     const g = layoutGraph(graphModel([c('a', 'A', 'B'), c('b', 'B', 'A')]));
     expect(g.nodes).toHaveLength(2);
-    expect(g.edges.filter((e) => e.back)).toHaveLength(1);
+    expect(g.edges.filter((e) => e.back)).toHaveLength(0);
+    expect(g.groups).toHaveLength(1);
+    expect(g.groups[0].names).toHaveLength(2);
+    expect(g.nodes.every((n) => n.loop === g.groups[0].id)).toBe(true);
+    expect(g.edges.every((e) => e.loop === g.groups[0].id)).toBe(true);
+  });
+
+  it('stacks loop members in one column, inside the frame, joined by short arrows', () => {
+    // A -> B -> C -> D -> B: B, C and D form a loop; E feeds D.
+    const g = layoutGraph(graphModel([c('1', 'A', 'B'), c('2', 'B', 'C'), c('3', 'C', 'D'), c('4', 'D', 'B'), c('5', 'E', 'D')]));
+    const n = Object.fromEntries(g.nodes.map((x) => [x.name, x]));
+    const [frame] = g.groups;
+    expect(frame.names).toEqual(['B', 'C', 'D']);            // loop order, starting where work comes in
+    expect(new Set([n.B.layer, n.C.layer, n.D.layer]).size).toBe(1);
+    expect(n.A.layer).toBe(n.B.layer - 1);
+    expect(n.E.layer).toBe(n.D.layer - 1);
+    for (const m of [n.B, n.C, n.D]) {
+      expect(m.x).toBeGreaterThan(frame.x); expect(m.x + m.w).toBeLessThan(frame.x + frame.w);
+      expect(m.y).toBeGreaterThan(frame.y); expect(m.y + m.h).toBeLessThan(frame.y + frame.h);
+    }
+    expect(n.B.y).toBeLessThan(n.C.y); expect(n.C.y).toBeLessThan(n.D.y);
+    const ret = g.edges.find((e) => e.fromName === 'D' && e.toName === 'B');   // closes the loop
+    expect(ret.back).toBe(false);
+    for (const [px, py] of ret.strands[0].points) {                           // stays inside the frame
+      expect(px).toBeGreaterThanOrEqual(frame.x); expect(px).toBeLessThanOrEqual(frame.x + frame.w);
+      expect(py).toBeGreaterThanOrEqual(frame.y); expect(py).toBeLessThanOrEqual(frame.y + frame.h);
+    }
   });
 
   it('handles an empty graph', () => {
-    expect(layoutGraph({ nodes: [], edges: [] })).toEqual({ nodes: [], edges: [], width: 0, height: 0 });
+    expect(layoutGraph({ nodes: [], edges: [] })).toEqual({ nodes: [], edges: [], groups: [], width: 0, height: 0 });
   });
 
-  it('draws one arrow per team pair, coloured by its worst promise, and flags hot teams', () => {
+  it('draws one arrow per status between two teams, never merging colours, and flags hot teams', () => {
     const m = graphModel([
       c('a', 'Payments', 'Mobile'),
       c('b', 'Payments', 'Mobile', { risk: 'at_risk', urgency: { score: 80, level: 'critical' } }),
+      c('d', 'Payments', 'Mobile', { risk: 'at_risk' }),
     ]);
     const g = layoutGraph(m);
     const e = g.edges[0];
-    expect(e.strands).toHaveLength(1);
-    expect(e.strands[0]).toMatchObject({ status: 'at_risk', urgency: { level: 'critical' } });
-    expect(e.strands[0].promises.map((p) => p.status)).toEqual(['at_risk', 'on_track']);
-    expect(e).toMatchObject({ total: 2, troubled: 1, hotLevel: 'critical' });
+    expect(e.strands.map((st) => [st.status, st.count])).toEqual([['at_risk', 2], ['on_track', 1]]);
+    expect(e.strands[0].urgency.level).toBe('critical');
+    expect(e).toMatchObject({ total: 3, troubled: 2, hotLevel: 'critical' });
     const pay = g.nodes.find((n) => n.name === 'Payments');
     expect(pay).toMatchObject({ hot: 1, hotLevel: 'critical' });
-    expect(pay.leftMix).toEqual([['at_risk', 1], ['on_track', 1]]);
-    expect(g.nodes.find((n) => n.name === 'Mobile').rightMix).toEqual([['at_risk', 1], ['on_track', 1]]);
+  });
+
+  it('colours box edges slice by slice to match the arrows attached there', () => {
+    const g = layoutGraph(graphModel([
+      c('a', 'Payments', 'Mobile'), c('b', 'Payments', 'Mobile', { risk: 'at_risk' }), c('x', 'Payments', 'Web', { lifecycle: 'breached' }),
+    ]));
+    const pay = g.nodes.find((n) => n.name === 'Payments');
+    const strands = g.edges.flatMap((e) => e.strands);
+    expect(pay.rightSegs).toHaveLength(3);
+    for (const st of strands) {
+      const [x, y] = st.points[0];   // where the arrow leaves Payments
+      expect(x).toBe(pay.x + pay.w);
+      const seg = pay.rightSegs.find((sg) => y > sg.y0 && y < sg.y1);
+      expect(seg.status).toBe(st.status);
+    }
+    const mobile = g.nodes.find((n) => n.name === 'Mobile');
+    expect(mobile.leftSegs.map((sg) => sg.status).sort()).toEqual(['at_risk', 'on_track']);
   });
 
   // Samples every strand and checks no point falls inside a box other than its own two ends.

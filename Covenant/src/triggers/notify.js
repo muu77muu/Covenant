@@ -43,6 +43,9 @@ export async function sendEscalation(c, e) {
       + `and no recovery has been approved (${describeReasons(c.riskReasons).join('; ')}). Please review it in the Covenant panel.`,
     critical_breach: `Covenant escalation: a ${c.criticality} commitment to ${recipient} was due on ${c.committedDate} `
       + `and has not been delivered. ${recipient} should be told, and a new date agreed.`,
+    stale_nudge: `Covenant check-in: nothing has changed on this issue since ${c.issueUpdatedOn}, and your commitment to ${recipient} `
+      + `is due on ${c.committedDate}. If it is on track, say so by setting your confidence in the Covenant panel; `
+      + 'if not, update your forecast or propose a new date.',
   };
   return postComment(c.deliverableIssueKey, doc(...who, text(messages[e.kind] + urgency)));
 }
@@ -54,4 +57,38 @@ export async function requestConfirmation(c, requestedById) {
     ...by, mention(c.ownerId),
     text(`: "${c.statement}" (${c.providerTeam ?? 'your team'} → ${c.recipientTeam ?? 'another team'}, by ${c.committedDate}). `
       + 'Please confirm or correct it in the Covenant panel on this issue. Until then it is shown as awaiting confirmation and is not scored.')));
+}
+
+// Asks the other side of a promise to accept or reject a proposed change (see engine/changes.js).
+// The person asked is the requester when the owner proposed it, and the owner otherwise; with
+// nobody else to ask (the owner recorded it themselves) the comment still tells a project admin.
+export async function requestChangeDecision(c, change) {
+  const askId = change.proposedBy === c.ownerId ? c.capturedBy : c.ownerId;
+  const ask = askId && askId !== change.proposedBy ? [mention(askId), text(' ')] : [];
+  const what = [change.newDate ? `move the date from ${change.oldDate} to ${change.newDate}` : null,
+    change.newStatement ? `change the wording to "${change.newStatement}"` : null].filter(Boolean).join(' and ');
+  return postComment(c.deliverableIssueKey, doc(...ask, mention(change.proposedBy),
+    text(` proposes to ${what} for the commitment "${c.statement}" (${c.providerTeam ?? 'providing team'} → `
+      + `${c.recipientTeam ?? 'waiting team'}). Reason: ${change.reason}. `
+      + (ask.length ? 'Please accept or reject it in the Covenant panel on this issue.'
+        : 'A project admin can accept or reject it in the Covenant panel on this issue.'))));
+}
+
+// Tells the proposer what happened to their change.
+export async function notifyChangeDecided(c, change, accepted, deciderId) {
+  return postComment(c.deliverableIssueKey, doc(mention(change.proposedBy),
+    text(accepted
+      ? ` your change to the commitment "${c.statement}" was accepted by `
+      : ` your change to the commitment "${c.statement}" was rejected by `),
+    mention(deciderId),
+    text(accepted ? `. It is now due on ${c.committedDate}.` : '. The promise keeps its current date and wording.')));
+}
+
+// Someone asks the owner for an update (Rovo agent nudge-owner). The optional message is the
+// asker's own words, quoted after the standard request.
+export async function nudgeOwner(c, askedById, message) {
+  return postComment(c.deliverableIssueKey, doc(mention(c.ownerId), text(' '), mention(askedById),
+    text(` asks for an update on your commitment "${c.statement}" to ${c.recipientTeam ?? 'another team'}, due ${c.committedDate}. `
+      + 'Is it still on track? Set your confidence, update your forecast or propose a new date in the Covenant panel on this issue.'
+      + (message ? ` Their note: "${message}"` : ''))));
 }

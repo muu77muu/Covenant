@@ -4,6 +4,7 @@ import { evaluateCommitment } from '../engine/risk.js';
 import { urgencyScore, escalationsDue } from '../engine/urgency.js';
 import { teamsOf, statusOf } from '../engine/teams.js';
 import { notifyStateChange, sendEscalation } from './notify.js';
+import { logEvent } from '../engine/history.js';
 
 // A recovery approved during the current at-risk period means someone is already acting,
 // so the "still at risk" escalation is not needed.
@@ -53,14 +54,23 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
   if (!issue) return;                                             // deleted or app lost access
   const r = evaluateCommitment(c, graph, issue, today);
   const changed = r.risk !== c.risk;
+  const statusBefore = c.lastEvaluatedAt ? statusOf(c) : null;   // null: first evaluation, nothing to compare
   const now = new Date();
 
   // Track when the current at-risk period began, for the "still at risk after N hours" escalation.
   if (r.risk === 'at_risk' && (c.risk !== 'at_risk' || !c.atRiskSince)) c.atRiskSince = now.toISOString();
   if (r.risk !== 'at_risk') delete c.atRiskSince;
 
-  Object.assign(c, { risk: r.risk, riskReasons: r.reasons, impact: r.impact,
-    forecast: r.forecast, lifecycle: r.lifecycle ?? c.lifecycle, lastEvaluatedAt: now.toISOString() });
+  Object.assign(c, { risk: r.risk, riskReasons: r.reasons, impact: r.impact, signals: r.signals ?? [],
+    forecast: r.forecast, lifecycle: r.lifecycle ?? c.lifecycle, lastEvaluatedAt: now.toISOString(),
+    // What the deliverable looks like in Jira, for the board's "what if it slips" view and nudges
+    remainingDays: issue.remainingDays ?? null, releases: issue.releases ?? [], issueUpdatedOn: issue.updatedOn ?? null });
+
+  // History: one entry each time the promise's health changes (on track -> at risk -> delivered ...).
+  const statusAfter = statusOf(c);
+  if (statusBefore && statusBefore !== statusAfter) {
+    logEvent(c, 'status', { from: statusBefore, to: statusAfter, reasons: r.reasons ?? [] }, now.toISOString());
+  }
 
   // Teams from Jira's Team field: the deliverable's team provides; the first waiting issue with a
   // different team receives. Used when nobody set the team on the commitment.

@@ -4,12 +4,16 @@ import {
   interventionsForCommitment, getIntervention, putIntervention,
 } from '../adapters/store.js';
 import { reevaluate } from '../triggers/evaluate.js';
-import { redact, canConfirm } from '../adapters/permissions.js';
+import { redact, canConfirm, isProjectAdmin } from '../adapters/permissions.js';
+import { proposeChangeCore, decideChangeCore, setConfidenceCore } from '../actions/changes.js';
+import { mayPropose, mayDecide } from '../engine/changes.js';
+import { logEvent, slipCount } from '../engine/history.js';
 import { evaluateOptionCore, submitProposalCore } from '../actions/core.js';
 import { approve } from '../execution/approve.js';
 import { deliveryContext, cloudIdFrom } from '../adapters/teamworkGraph.js';
 import { CRITICALITY } from '../engine/urgency.js';
 import { teamsOf } from '../engine/teams.js';
+import { saveEvidence } from '../actions/evidence.js';
 
 // Backend for the "Covenant" issue panel (src/frontend/panel.jsx).
 // Resolvers run as the app, so every mutating call checks the user's authority explicitly.
@@ -48,10 +52,19 @@ resolver.define('getPanel', async ({ context }) => {
     twg[key] = await deliveryContext({ cloudId, issueKey: key,
       issueId: key === issueKey ? context.extension.issue.id : undefined });
   }
+  // Keep what the graph said on each promise (at most every 12 hours), so the risk engine, the
+  // daily job and the team map can use it without a user. See engine/graphEvidence.js.
+  for (const c of visible.filter((v) => !v.restricted)) {
+    try { await saveEvidence(c, twg[c.deliverableIssueKey]); }
+    catch (e) { console.error(`Covenant: saving graph evidence for ${c.id} failed`, e); }
+  }
   const shown = [];
+  const admin = await isProjectAdmin(context.extension.project.key);
   for (const c of visible) {
     shown.push(c.restricted ? c : { ...c, teamworkGraph: twg[c.deliverableIssueKey], teams: teamsOf(c),
-      canManage: await canConfirm(context.accountId, c) });   // may set criticality, contact and teams
+      canManage: c.ownerId === context.accountId || admin,     // may set criticality, contact and teams
+      canPropose: c.lifecycle !== 'fulfilled' && !c.pendingChange && mayPropose(c, context.accountId, admin),
+      canDecide: mayDecide(c, context.accountId, admin), slips: slipCount(c) });
   }
   return {
     issueKey, accountId: context.accountId,
@@ -70,6 +83,7 @@ resolver.define('confirmRecord', async ({ payload, context }) => {
   if (!(await canConfirm(context.accountId, record))) return { error: 'not_authorized' };
   Object.assign(record, { confirmation: 'confirmed', confirmedBy: context.accountId,
     confirmedAt: new Date().toISOString(), authority: record.ownerId === context.accountId ? 'owner' : 'delegate' });
+  if (!isDecision) logEvent(record, 'confirmed', { by: context.accountId, authority: record.authority }, record.confirmedAt);
   if (isDecision) {
     record.revision = (record.revision ?? 0) + 1;   // a change in revision invalidates outstanding approvals
     await putDecision(record);
@@ -85,6 +99,7 @@ resolver.define('setForecast', async ({ payload, context }) => {
   if (c.ownerId !== context.accountId) return { error: 'owner_only' };
   if (!ISO_DATE.test(payload.date ?? '')) return { error: 'date must be YYYY-MM-DD' };
   Object.assign(c, { forecastDate: payload.date, forecastSource: 'owner', forecastUpdatedAt: new Date().toISOString() });
+  logEvent(c, 'forecast', { by: context.accountId, date: payload.date }, c.forecastUpdatedAt);
   await putCommitment(c);
   return reevaluate(c.id);
 });
@@ -128,6 +143,22 @@ resolver.define('setTeams', async ({ payload, context }) => {
 const safe = (fn) => async (req) => {
   try { return await fn(req); } catch (e) { return { error: String(e.message ?? e) }; }
 };
+
+// Renegotiation and confidence: the same rules as on the board (src/actions/changes.js).
+resolver.define('proposeChange', safe(async ({ payload = {}, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  return c ? proposeChangeCore(c, payload, context.accountId) : { error: 'not_found' };
+}));
+
+resolver.define('decideChange', safe(async ({ payload = {}, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  return c ? decideChangeCore(c, payload, context.accountId) : { error: 'not_found' };
+}));
+
+resolver.define('setConfidence', safe(async ({ payload = {}, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  return c ? setConfidenceCore(c, payload, context.accountId) : { error: 'not_found' };
+}));
 
 resolver.define('evaluateOption', safe(async ({ payload, context }) => {
   if (!(await commitmentOnIssue(payload.commitmentId, context))) return { error: 'not_found' };

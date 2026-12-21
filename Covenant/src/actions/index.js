@@ -3,6 +3,8 @@ import { investigateCore, captureCore } from './investigate.js';
 import { executeApproved } from '../execution/execute.js';
 import { cloudIdFrom } from '../adapters/teamworkGraph.js';
 import { teamDependenciesCore } from './teams.js';
+import { attentionCore, confirmCommitmentCore, resolveCommitment, simulateSlipCore, suggestCore, deliveryEvidenceCore,
+  proposeChangeAction, respondToChangeAction, setConfidenceAction, nudgeOwnerCore } from './agent.js';
 
 // Rovo action handlers are plain Forge functions: the inputs arrive in `payload` and the calling
 // user is in the second argument's `principal` (unlike resolvers, which get `context.accountId`).
@@ -19,3 +21,14 @@ export const evaluate    = safe((p, who) => evaluateOptionCore(p, who));
 export const submit      = safe((p, who) => submitProposalCore(p, who));
 export const execute     = safe((p, who) => executeApproved(p.executionId, who));
 export const teamDependencies = safe((p) => teamDependenciesCore(p));
+
+// Actions for the rest of a promise's life (see src/actions/agent.js for what each one does).
+export const attention       = safe((p, who) => attentionCore(p, who));
+export const suggest         = safe((p) => suggestCore(p));
+export const confirm         = safe(async (p, who) => confirmCommitmentCore(await resolveCommitment(p), who));
+export const deliveryEvidence = safe((p, who, cloudId) => deliveryEvidenceCore(p, cloudId));
+export const confidence      = safe((p, who) => setConfidenceAction(p, who));
+export const simulateSlip    = safe((p) => simulateSlipCore(p));
+export const proposeChange   = safe((p, who) => proposeChangeAction(p, who));
+export const respondToChange = safe((p, who) => respondToChangeAction(p, who));
+export const nudge           = safe((p, who) => nudgeOwnerCore(p, who));

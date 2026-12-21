@@ -1,6 +1,6 @@
 import api, { route } from '@forge/api';
 
-const FIELDS = 'duedate,timeestimate,resolutiondate,issuelinks,labels,components,project';
+const FIELDS = 'duedate,timeestimate,resolutiondate,issuelinks,labels,components,project,status,updated,statuscategorychangedate,fixVersions';
 const HOURS_PER_DAY = 8;
 
 const client = (as) => (as === 'user' ? api.asUser() : api.asApp());
@@ -23,6 +23,14 @@ export function teamFromField(v) {
   return name ? { id: v.id ?? null, name: String(name) } : null;
 }
 
+// When the issue was delivered. Many projects move issues to a Done status without setting a
+// resolution, so a Done status counts too, dated when it entered the Done category.
+export function resolvedOn(f) {
+  if (f.resolutiondate) return f.resolutiondate.slice(0, 10);
+  if (f.status?.statusCategory?.key === 'done') return (f.statuscategorychangedate ?? f.updated ?? '').slice(0, 10) || null;
+  return null;
+}
+
 export async function fetchIssue(key, as = 'app') {
   const teamField = await teamFieldId();
   const fields = teamField ? `${FIELDS},${teamField}` : FIELDS;
@@ -34,7 +42,13 @@ export async function fetchIssue(key, as = 'app') {
     key: k,
     projectKey: f.project.key,
     dueDate: f.duedate ?? null,
-    resolvedOn: f.resolutiondate ? f.resolutiondate.slice(0, 10) : null,
+    resolvedOn: resolvedOn(f),
+    // 'new' (To Do), 'indeterminate' (In Progress) or 'done': the same three buckets on every board
+    statusCategory: f.status?.statusCategory?.key ?? null,
+    updatedOn: f.updated ? f.updated.slice(0, 10) : null,
+    // Jira releases (fix versions) the deliverable ships in, for the "what if it slips" view
+    releases: (f.fixVersions ?? []).filter((v) => !v.released)
+      .map((v) => ({ id: v.id, name: v.name, releaseDate: v.releaseDate ?? null })),
     remainingDays: f.timeestimate != null ? Math.ceil(f.timeestimate / 3600 / HOURS_PER_DAY) : null,
     // "Blocks" link: when this issue holds outwardIssue X, this issue blocks X
     blocks: (f.issuelinks ?? [])

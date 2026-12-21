@@ -7,6 +7,9 @@ import { deliveryContext } from '../adapters/teamworkGraph.js';
 import { CRITICALITY } from '../engine/urgency.js';
 import { teamsOf } from '../engine/teams.js';
 import { describeReasons } from '../engine/risk.js';
+import { logEvent, slipCount } from '../engine/history.js';
+import { proposeChangeCore } from './changes.js';
+import { saveEvidence } from './evidence.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const RULE_EFFECTS = ['PROHIBIT', 'REQUIRE', 'ALLOW_IF'];
@@ -40,6 +43,11 @@ export async function investigateCore(issueKey, accountId, cloudId) {
   if (!deliverables.length) deliverables.push(issueKey);
   const teamworkGraph = await Promise.all(deliverables.slice(0, 5).map((key) =>
     deliveryContext({ cloudId, issueKey: key, issueId: key === issueKey ? issue.id : undefined })));
+  // Remember the evidence on each promise, so later risk checks can use it (engine/graphEvidence.js).
+  const byKey = Object.fromEntries(teamworkGraph.map((t) => [t.issueKey, t]));
+  for (const c of visible.filter((v) => !v.restricted && byKey[v.deliverableIssueKey])) {
+    try { await saveEvidence(c, byKey[c.deliverableIssueKey]); } catch (e) { console.error('Covenant: saving graph evidence failed', e); }
+  }
 
   const view = (c) => (c.restricted ? c : {
     commitmentId: c.id, statement: c.statement, recipientTeam: c.recipientTeam,
@@ -47,6 +55,9 @@ export async function investigateCore(issueKey, accountId, cloudId) {
     confirmation: c.confirmation, lifecycle: c.lifecycle, risk: c.risk, reasons: c.riskReasons ?? [],
     reasonsExplained: describeReasons(c.riskReasons ?? []),
     forecast: c.forecast ?? null, affectedWork: c.impact ?? [], renegotiationPending: Boolean(c.renegotiationPending),
+    pendingChange: c.pendingChange ?? null, timesDateMoved: slipCount(c),
+    ownerConfidence: c.confidence ? { level: c.confidence, note: c.confidenceNote, setOn: c.confidenceUpdatedAt } : null,
+    signals: describeReasons(c.signals ?? []),
     criticality: c.criticality ?? 'normal', urgency: c.urgency ?? null,
     providerTeam: teamsOf(c).provider, recipientTeamResolved: teamsOf(c).recipient,
     dependsOn: c.upstream ?? [],
@@ -112,6 +123,7 @@ export async function captureCore(p, accountId) {
         deliverableIssueKey: p.issueKey, dependentIssueKeys: proposal.dependentIssueKeys ?? [],
         ownerId: author, criticality: proposal.criticality ?? 'normal', risk: 'unknown', lifecycle: 'open',
         history: [] };
+      logEvent(c, 'created', { by: accountId, via: 'Rovo agent' }, base.capturedAt);
       await putCommitment(c);
       return { captured: 'commitment', id: c.id, confirmation: 'proposed',
         message: 'Saved as a proposal. The owner or a project admin must confirm it in the Covenant panel.' };
@@ -123,8 +135,32 @@ export async function captureCore(p, accountId) {
       return { captured: 'decision', id: d.id, confirmation: 'proposed',
         message: 'Saved as a proposal. Its rules apply only after someone confirms it in the Covenant panel.' };
     }
+    case 'renegotiation': {
+      // A request to change an existing promise becomes a PROPOSED change: the other side of the
+      // promise accepts or rejects it in the Covenant panel (src/actions/changes.js).
+      if (!proposal.newDate && !proposal.newStatement) {
+        return { captured: null, classification: p.classification,
+          message: 'Recognised as a renegotiation. Give newDate (YYYY-MM-DD) and/or newStatement, plus reason, to propose the change.' };
+      }
+      const ids = proposal.commitmentId ? [proposal.commitmentId]
+        : (await recordsForIssue(p.issueKey)).filter((r) => r.recordType === 'commitment').map((r) => r.recordId);
+      const candidates = [];
+      for (const id of ids) {
+        const c = await getCommitment(id);
+        if (c && c.deliverableIssueKey === p.issueKey && c.lifecycle !== 'fulfilled') candidates.push(c);
+      }
+      if (candidates.length !== 1) {
+        throw new Error(candidates.length ? 'several commitments are on this issue: pass commitmentId in proposalJson'
+          : 'no open commitment has this issue as its deliverable');
+      }
+      const [visible] = await redact(candidates);
+      if (visible.restricted) throw new Error('that commitment comes from a source you cannot view');
+      const r = await proposeChangeCore(candidates[0], { newDate: proposal.newDate, newStatement: proposal.newStatement,
+        reason: proposal.reason ?? 'Requested in a Jira comment' }, accountId);
+      if (r.error) throw new Error(r.error);
+      return { captured: 'change', id: candidates[0].id, changeId: r.changeId, message: r.message };
+    }
     case 'tentative_estimate':
-    case 'renegotiation':
     case 'fulfilment_signal':
     case 'not_agreement':
       // Recognised but not stored: these are signals for a person to act on, not new agreements.

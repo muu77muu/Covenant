@@ -6,20 +6,35 @@ import { putCommitment, putDecision, commitmentsForProject, deleteCommitment, ac
 import { reevaluate } from '../triggers/evaluate.js';
 import { teamSlug } from '../engine/teams.js';
 
-// Demo scenario: "Checkout v2" for an Acme Retail pilot, two weeks out.
+// Demo scenario: "Orbit v3.0", a small SaaS team shipping a new feature while keeping the current
+// version healthy, two weeks out.
 //
-// 20 Jira tasks across eight internal teams (Security, Platform, Payments, Data, Mobile, Web, SRE,
-// QA, Compliance, Marketing, Support, Customer Success, Program) and five outside parties (a payment
-// vendor, a partner bank, a pen-test firm, the app store and the customer), linked with Blocks links,
-// and 16 commitments between them. The scenario is a realistic slow-motion crisis:
+// Eight people, each in a role that covers varied work, as in most real teams: a product manager,
+// a designer, a tech lead, a backend developer, a frontend developer, a QA engineer, a DevOps
+// engineer and a support engineer. The same people build v3.0 (usage-based billing) and keep v2.x
+// running (bugs, hotfixes, upgrades), so maintenance and feature work compete for them. Outside
+// the team: the hosting provider (CloudHost), an enterprise customer (Northwind Corp) and the
+// customers waiting for the announced launch. 20 Jira tasks, linked with Blocks links, and 17
+// commitments between them. What goes wrong, and why it matters:
 //
-//   * Security promised KMS signing keys yesterday and missed it (BREACHED). The key-service task
-//     is still open, so the auth token service, and everything behind it, slips.
-//   * The payment vendor's sandbox access is two days late (vendor comment on the issue).
-//   * Platform's critical promise to Payments is AT RISK; Payments' promises to Mobile and Web
-//     (two parallel arrows Payments -> Mobile) are AT RISK because they depend on it.
-//   * The pen-test firm's promise is still a PROPOSAL (procurement has not signed).
-//   * Compliance's PCI sign-off and the customer pilot are CRITICAL and sit at the end of the chain.
+//   * Maintenance hits first. The backend developer's v2.x fix for Northwind's invoice rounding bug
+//     was promised to QA yesterday (BREACHED), so the 2.14.1 hotfix and the support engineer's SLA
+//     promise to Northwind (CRITICAL) are AT RISK behind it.
+//   * A circular dependency: the tech lead cannot sign off the v3.0 architecture without the backend
+//     developer's prototype, and the backend developer cannot build the schema without that sign-off
+//     and the tech lead's Postgres upgrade. Backend developer -> Tech lead -> Backend developer.
+//     Both are late: the prototype because the backend developer is on the escalation, the upgrade
+//     because CloudHost moved its maintenance window.
+//   * So the v3.0 launch promise to customers (CRITICAL) is AT RISK.
+//   * The designer's correction email and the support engineer's help articles are still PROPOSALS.
+//   * Renegotiation and history: the prototype's date was already moved once (it was due earlier),
+//     and the tech lead has PROPOSED moving the Postgres upgrade to after CloudHost's new window;
+//     the backend developer (or a project admin) has to accept or reject that.
+//   * Confidence: QA has said its confidence in the v3.0 sign-off is LOW, so it is at risk before
+//     any date has slipped.
+//   * Suggestions: four Blocks links between roles have no promise yet (spec -> designs,
+//     rating engine -> QA, dashboard -> QA, help articles -> announcement); the Suggestions tab
+//     offers them.
 //
 // Loading creates many records, and a UI call may run for at most 25 seconds, so the page calls
 // seed() in steps: 'issues' -> 'commitments' -> 'evaluate' (in batches). Every record is marked
@@ -30,100 +45,124 @@ const EVALUATE_BATCH = 3;
 
 // ---------- the scenario ----------
 
-// id: local name; due: days from today; est: remaining estimate; blocks: ids this task blocks
+const T = {
+  pm: 'Product manager', design: 'Designer', lead: 'Tech lead', be: 'Backend developer', fe: 'Frontend developer',
+  qa: 'QA engineer', ops: 'DevOps engineer', support: 'Support engineer',
+  host: 'CloudHost (hosting provider)', customer: 'Northwind Corp (customer)', customers: 'Customers (v3.0 launch)',
+};
+
+// id: local name; due: days from today (the task's Jira due date, i.e. its current forecast);
+// est: remaining estimate; blocks: ids this task blocks
 const TASKS = [
-  { id: 'vendor', team: 'PayGate (vendor)', summary: 'PayGate API v3 sandbox access', due: 3,
-    blocks: ['payapi'], text: 'External: PayGate, our payment processor, must open API v3 sandbox access before Payments can integrate charges and refunds.' },
-  { id: 'kms', team: 'Security', summary: 'Key management service migration', due: 2, est: '1d',
-    blocks: ['auth'], text: 'Security team. Move token-signing keys to the new key management service (HSM backed). Required by the security review.' },
-  { id: 'auth', team: 'Platform', summary: 'Auth token service', due: 3, est: '2d',
-    blocks: ['payapi'], text: 'Platform team. OAuth client-credentials tokens and refresh for internal services. Payments needs it to authenticate the Payment API.' },
-  { id: 'payapi', team: 'Payments', summary: 'Payment API v2 (charge, refund)', due: 5, est: '3d',
-    blocks: ['webhook', 'fraud', 'mobile', 'web', 'load'], text: 'Payments team. Charge and refund endpoints on PayGate v3. Mobile, Web, Data and SRE all build on it.' },
-  { id: 'webhook', team: 'Payments', summary: 'Webhook ingestion and idempotency', due: 6, est: '2d',
-    blocks: ['ledger', 'mobile'], text: 'Payments team. Receive PayGate webhooks exactly once and publish order-status events.' },
-  { id: 'fraud', team: 'Data', summary: 'Fraud scoring integration', due: 7, est: '2d',
-    blocks: ['regression'], text: 'Data team. Score each charge before capture; required for the pilot risk limits.' },
-  { id: 'ledger', team: 'Data', summary: 'Ledger reconciliation job', due: 9, est: '2d',
-    blocks: ['pci'], text: 'Data team. Daily reconciliation of PayGate settlements against our ledger, in the bank-approved file format.' },
-  { id: 'mobile', team: 'Mobile', summary: 'Mobile checkout UI', due: 8, est: '3d',
-    blocks: ['pentest', 'appstore', 'regression', 'campaign'], text: 'Mobile team. In-app checkout on iOS and Android using the Payment API and order-status events.' },
-  { id: 'web', team: 'Web', summary: 'Web checkout UI', due: 8, est: '2d',
-    blocks: ['pentest', 'regression', 'campaign'], text: 'Web team. Browser checkout using the Payment API.' },
-  { id: 'load', team: 'SRE', summary: 'Load test at 3x peak traffic', due: 9, est: '1d',
-    blocks: ['regression'], text: 'SRE team. Prove the payment path holds 3x holiday peak before the pilot.' },
-  { id: 'segment', team: 'SRE', summary: 'PCI network segmentation in production', due: 6, est: '2d',
-    blocks: ['pci'], text: 'SRE team. Isolate the cardholder-data environment; a PCI DSS prerequisite.' },
-  { id: 'pentest', team: 'Redline Security (pen-test firm)', summary: 'External penetration test', due: 11, est: '2d',
-    blocks: ['pci'], text: 'External: Redline Security tests the mobile and web checkout. Their report is evidence for PCI sign-off.' },
-  { id: 'pci', team: 'Compliance', summary: 'PCI DSS compliance sign-off', due: 12, est: '1d',
-    blocks: ['gonogo', 'pilot'], text: 'Legal and Compliance. Sign-off needs network segmentation, the pen-test report and reconciliation evidence.' },
-  { id: 'bank', team: 'Northwind Bank (partner)', summary: 'Settlement file format approval', due: 4,
-    blocks: ['ledger'], text: 'External: Northwind Bank must approve our settlement file format before reconciliation can be built against it.' },
-  { id: 'appstore', team: 'Mobile', summary: 'App store submission and review', due: 12, est: '1d',
-    blocks: ['pilot'], text: 'Mobile team, with the app store review (external). Review usually takes 1 to 2 days.' },
-  { id: 'regression', team: 'QA', summary: 'End-to-end regression suite', due: 11, est: '2d',
-    blocks: ['runbook', 'gonogo'], text: 'QA team. Full payment-path regression on mobile and web, including fraud and load results.' },
-  { id: 'pilot', team: 'Customer Success', summary: 'Pilot rollout to Acme Retail', due: 14, est: '1d',
-    blocks: [], text: 'Customer Success. Turn on Checkout v2 for Acme Retail stores before their holiday campaign.' },
-  { id: 'campaign', team: 'Marketing', summary: 'Launch campaign assets', due: 13, est: '2d',
-    blocks: [], text: 'Marketing. Screenshots and videos of the new checkout for the Acme Retail launch.' },
-  { id: 'runbook', team: 'Support', summary: 'Support runbook and agent training', due: 13, est: '1d',
-    blocks: [], text: 'Customer Support. Runbook for payment failures and refunds; train the pilot support agents.' },
-  { id: 'gonogo', team: 'Program management', summary: 'Go/no-go review', due: 13,
-    blocks: ['pilot'], text: 'Program management. Decide go or no-go for the pilot with QA, Compliance and Customer Success.' },
+  // --- Product manager ---
+  { id: 'spec', team: T.pm, summary: '[v3.0] Usage-based billing spec and pricing rules', due: 1, est: '1d',
+    blocks: ['proto', 'design'], text: 'Billable events, price tiers, rounding rules and how existing plans move to metered billing.' },
+  { id: 'announce', team: T.pm, summary: '[v3.0] Announce the launch to customers', due: 15, est: '1d',
+    blocks: [], text: 'Launch email, in-app banner and pricing page update, on the date already announced to customers.' },
+  // --- Designer ---
+  { id: 'design', team: T.design, summary: '[v3.0] Usage dashboard designs', due: 4, est: '2d',
+    blocks: ['dash'], text: 'Usage graphs, spend alerts and the invoice preview for account admins.' },
+  { id: 'email', team: T.design, summary: '[v2.x] Invoice correction email for affected accounts', due: 5, est: '1d',
+    blocks: ['verify'], text: 'Email explaining the corrected invoices to the 40 Northwind sub-accounts hit by the rounding bug.' },
+  // --- Tech lead ---
+  { id: 'arch', team: T.lead, summary: '[v3.0] Architecture and capacity sign-off for metering', due: 7, est: '1d',
+    blocks: ['schema'], text: 'Review the metering prototype: partitioning, retention and expected event volume.' },
+  { id: 'pg', team: T.lead, summary: 'Upgrade production Postgres 12 to 15 (end of life)', due: 9, est: '2d',
+    blocks: ['schema'], text: 'Postgres 12 reaches end of life at CloudHost; v3.0 metering also needs Postgres 15 partitioning.' },
+  { id: 'secrev', team: T.lead, summary: '[v3.0] Security and code review of billing changes', due: 12, est: '1d',
+    blocks: ['release'], text: 'Threat model and review of usage data, invoice storage and the rating code.' },
+  // --- Backend developer ---
+  { id: 'bug', team: T.be, summary: '[v2.x] Fix invoice rounding for multi-currency accounts', due: 3, est: '1d',
+    blocks: ['qahot'], text: 'Escalation from Northwind Corp: invoices for 40 sub-accounts are off by one cent after currency conversion.' },
+  { id: 'proto', team: T.be, summary: '[v3.0] Metering schema prototype', due: 5, est: '1d',
+    blocks: ['arch'], text: 'A working prototype of the usage tables and ingest, for the tech lead\'s architecture review.' },
+  { id: 'schema', team: T.be, summary: '[v3.0] Partitioned usage tables and ingest pipeline', due: 11, est: '3d',
+    blocks: ['rating', 'dash'], text: 'Production version of the metering schema, on Postgres 15 partitioned tables.' },
+  { id: 'rating', team: T.be, summary: '[v3.0] Rating engine: usage to invoice lines', due: 12, est: '2d',
+    blocks: ['qav3'], text: 'Turns metered usage into priced invoice lines.' },
+  // --- Frontend developer ---
+  { id: 'pdf', team: T.fe, summary: '[v2.x] Fix invoice PDF layout in Safari', due: 2, est: '1d',
+    blocks: ['qahot'], text: 'Invoice PDFs cut off the totals column in Safari; ships in the same hotfix.' },
+  { id: 'dash', team: T.fe, summary: '[v3.0] Customer usage dashboard', due: 12, est: '2d',
+    blocks: ['qav3'], text: 'Admin-facing usage dashboard built from the designs and the new usage tables.' },
+  // --- QA engineer ---
+  { id: 'qahot', team: T.qa, summary: '[v2.x] Regression test hotfix 2.14.1', due: 4, est: '1d',
+    blocks: ['hotfix'], text: 'Regression pass on billing and invoices before the hotfix goes out.' },
+  { id: 'qav3', team: T.qa, summary: '[v3.0] Billing accuracy and regression tests', due: 13, est: '2d',
+    blocks: ['release'], text: 'v3.0 regression plus invoice accuracy against hand-calculated cases.' },
+  // --- DevOps engineer ---
+  { id: 'hotfix', team: T.ops, summary: '[v2.x] Deploy hotfix 2.14.1', due: 5, est: '1d',
+    blocks: ['verify'], text: 'Deploy the rounding and PDF fixes to production, with the usual change record.' },
+  { id: 'release', team: T.ops, summary: '[v3.0] Release v3.0 to production', due: 15, est: '1d',
+    blocks: ['announce'], text: 'Ship v3.0 after the go/no-go: QA sign-off and the security review.' },
+  // --- Support engineer ---
+  { id: 'verify', team: T.support, summary: '[v2.x] Confirm the fix with Northwind and close the escalation', due: 6, est: '1d',
+    blocks: [], text: 'Walk Northwind through the corrected invoices; the escalation SLA ends on the committed date.' },
+  { id: 'docs', team: T.support, summary: '[v3.0] Help articles and support runbook for usage billing', due: 13, est: '1d',
+    blocks: ['announce'], text: 'Customer help articles and the internal runbook for billing questions.' },
+  // --- outside the team ---
+  { id: 'window', team: T.host, summary: 'Managed Postgres maintenance window', due: 8,
+    blocks: ['pg'], text: 'External: CloudHost runs major-version upgrades of managed Postgres only inside its regional maintenance window.' },
 ];
 
-// The evidence behind the risks: comments as the teams and outside parties would write them.
+// The evidence behind the risks: comments as the people and outside parties would write them.
 const EVIDENCE = [
-  ['kms', (D) => `Security: the KMS migration is blocked on an HSM firmware upgrade. Signing keys will not be ready before ${D(2)}, `
-    + `so the date we gave Platform (${D(-1)}) is missed.`],
-  ['auth', (D) => `Platform: the security review requires token signing through the new key service, so this moved to ${D(3)}. `
-    + `That is one day after what we promised Payments (${D(2)}).`],
-  ['vendor', (D) => `From the PayGate partner manager: API v3 sandbox access is held by our own compliance review. `
-    + `Expected ${D(3)}, not ${D(1)} as promised.`],
-  ['bank', (D) => `Northwind Bank confirmed they will review our settlement file sample on ${D(3)}.`],
-  ['pentest', (D) => `Redline Security: the statement of work is still awaiting procurement signature. The test window `
-    + `${D(9)} to ${D(11)} is provisional until it is signed.`],
-  ['pilot', (D) => `Acme Retail expects the pilot live on ${D(14)} for their holiday campaign. If we miss it, `
-    + 'they postpone the pilot to next quarter.'],
+  ['bug', (D) => `Backend developer: the rounding bug only reproduces with Northwind's tax settings. The fix is in code review; `
+    + `expected ${D(3)}, not ${D(-1)} as promised to QA.`],
+  ['proto', (D) => `Backend developer: I am on the Northwind escalation this week, so the metering prototype moves to ${D(5)}. `
+    + `I promised the tech lead ${D(3)}.`],
+  ['arch', (D) => 'Tech lead: I cannot sign off the architecture without the prototype, and the schema cannot start without my '
+    + 'sign-off and the Postgres upgrade. We are waiting on each other.'],
+  ['window', (D) => `From CloudHost support: the managed Postgres maintenance window for our region moved from ${D(5)} to ${D(8)}.`],
+  ['pg', (D) => `Tech lead: the upgrade can only run inside CloudHost's window, now ${D(8)}. Done by ${D(9)} at the earliest.`],
+  ['verify', (D) => `Northwind Corp: under our support contract the corrected invoices must be confirmed by ${D(6)}. Our finance team is waiting.`],
+  ['release', (D) => `DevOps engineer: v3.0 can ship on ${D(15)} at the earliest unless the usage tables land by ${D(9)}.`],
 ];
 
 // on: deliverable task; waits: dependent tasks; date: committed date (days from today)
 const COMMITMENTS = [
-  { on: 'kms', from: 'Security', to: 'Platform', date: -1, waits: ['auth'], crit: 'high', confirmed: true,
-    text: (D) => `Security will have KMS signing keys available for the auth token service by ${D(-1)}.` },
-  { on: 'vendor', from: 'PayGate (vendor)', to: 'Payments', date: 1, waits: ['payapi'], crit: 'high', confirmed: true,
-    text: (D) => `PayGate will open API v3 sandbox access for our Payments team by ${D(1)} (per the integration contract).` },
-  { on: 'auth', from: 'Platform', to: 'Payments', date: 2, waits: ['payapi'], crit: 'critical', confirmed: true,
-    text: (D) => `Platform will deliver the auth token service to Payments by ${D(2)}, so the Payment API can authenticate calls.` },
-  { on: 'bank', from: 'Northwind Bank (partner)', to: 'Data', date: 4, waits: ['ledger'], crit: 'normal', confirmed: true,
-    text: (D) => `Northwind Bank will approve the settlement file format by ${D(4)}.` },
-  { on: 'payapi', from: 'Payments', to: 'Mobile', date: 4, waits: ['mobile'], crit: 'high', confirmed: true,
-    text: (D) => `Payments will deliver Payment API v2 (charge, refund) to Mobile by ${D(4)}.` },
-  { on: 'payapi', from: 'Payments', to: 'Web', date: 4, waits: ['web'], crit: 'high', confirmed: true,
-    text: (D) => `Payments will deliver Payment API v2 (charge, refund) to Web by ${D(4)}.` },
-  { on: 'webhook', from: 'Payments', to: 'Mobile', date: 6, waits: ['mobile'], crit: 'normal', confirmed: true,
-    text: (D) => `Payments will publish order-status events from PayGate webhooks for the Mobile app by ${D(6)}.` },
-  { on: 'segment', from: 'SRE', to: 'Compliance', date: 6, waits: ['pci'], crit: 'high', confirmed: true,
-    text: (D) => `SRE will finish PCI network segmentation in production by ${D(6)}.` },
-  { on: 'mobile', from: 'Mobile', to: 'Marketing', date: 9, waits: ['campaign'], crit: 'normal', confirmed: false,
-    text: (D) => `Mobile will have the checkout screens ready for Marketing's launch assets by ${D(9)}.` },
-  { on: 'web', from: 'Web', to: 'Marketing', date: 9, waits: ['campaign'], crit: 'normal', confirmed: true,
-    text: (D) => `Web will have the checkout screens ready for Marketing's launch assets by ${D(9)}.` },
-  { on: 'ledger', from: 'Data', to: 'Finance', date: 9, waits: [], crit: 'normal', confirmed: false,
-    text: (D) => `Data will run daily ledger reconciliation for Finance from ${D(9)}.` },
-  { on: 'pentest', from: 'Redline Security (pen-test firm)', to: 'Compliance', date: 11, waits: ['pci'], crit: 'high', confirmed: false,
-    text: (D) => `Redline Security will deliver the penetration test report to Compliance by ${D(11)}.` },
-  { on: 'regression', from: 'QA', to: 'Program management', date: 11, waits: ['gonogo'], crit: 'high', confirmed: true,
-    text: (D) => `QA will sign off the end-to-end regression suite for the go/no-go review by ${D(11)}.` },
-  { on: 'appstore', from: 'Mobile', to: 'Customer Success', date: 12, waits: ['pilot'], crit: 'high', confirmed: true,
-    text: (D) => `Mobile will have the app approved in the app store by ${D(12)} for the pilot.` },
-  { on: 'pci', from: 'Compliance', to: 'Customer Success', date: 12, waits: ['pilot'], crit: 'critical', confirmed: true,
-    text: (D) => `Compliance will give PCI DSS sign-off by ${D(12)}, so the pilot can take real payments.` },
-  { on: 'pilot', from: 'Customer Success', to: 'Acme Retail (customer)', date: 14, waits: [], crit: 'critical', confirmed: true,
-    text: (D) => `We will have Checkout v2 live in Acme Retail's pilot stores by ${D(14)}, before their holiday campaign.` },
+  { on: 'spec', from: T.pm, to: T.be, date: 1, waits: ['proto'], crit: 'normal', confirmed: true,
+    text: (D) => `The product manager will sign off the usage-based billing spec by ${D(1)}.` },
+  { on: 'bug', from: T.be, to: T.qa, date: -1, waits: ['qahot'], crit: 'high', confirmed: true,
+    text: (D) => `The backend developer will hand the v2.x invoice rounding fix to QA by ${D(-1)} for hotfix 2.14.1.` },
+  { on: 'pdf', from: T.fe, to: T.qa, date: 2, waits: ['qahot'], crit: 'normal', confirmed: true,
+    text: (D) => `The frontend developer will hand the Safari invoice PDF fix to QA by ${D(2)}.` },
+  { on: 'window', from: T.host, to: T.lead, date: 5, waits: ['pg'], crit: 'high', confirmed: true,
+    text: (D) => `CloudHost will run our managed Postgres maintenance window on ${D(5)}.` },
+  { on: 'design', from: T.design, to: T.fe, date: 4, waits: ['dash'], crit: 'normal', confirmed: true,
+    text: (D) => `The designer will hand over the usage dashboard designs by ${D(4)}.` },
+  { on: 'email', from: T.design, to: T.support, date: 5, waits: ['verify'], crit: 'normal', confirmed: false,
+    text: (D) => `The designer will have the invoice correction email ready for support by ${D(5)}.` },
+  { on: 'qahot', from: T.qa, to: T.ops, date: 4, waits: ['hotfix'], crit: 'high', confirmed: true,
+    text: (D) => `QA will sign off hotfix 2.14.1 for deployment by ${D(4)}.` },
+  { on: 'hotfix', from: T.ops, to: T.support, date: 5, waits: ['verify'], crit: 'critical', confirmed: true,
+    text: (D) => `The DevOps engineer will deploy hotfix 2.14.1 to production by ${D(5)}.` },
+  { on: 'verify', from: T.support, to: T.customer, date: 6, waits: [], crit: 'critical', confirmed: true,
+    text: (D) => `Support will confirm corrected invoices with Northwind Corp by ${D(6)}, within the escalation SLA.` },
+  // the loop: Backend developer -> Tech lead -> Backend developer
+  { on: 'proto', from: T.be, to: T.lead, date: 3, waits: ['arch'], crit: 'high', confirmed: true,
+    moved: { from: 1, reason: 'The spec sign-off moved by two days.' },
+    text: (D) => `The backend developer will have the metering schema prototype ready for architecture review by ${D(3)}.` },
+  { on: 'arch', from: T.lead, to: T.be, date: 6, waits: ['schema'], crit: 'high', confirmed: true,
+    text: (D) => `The tech lead will sign off the metering architecture by ${D(6)}.` },
+  { on: 'pg', from: T.lead, to: T.be, date: 7, waits: ['schema'], crit: 'high', confirmed: true,
+    propose: { date: 9, reason: 'CloudHost moved the maintenance window to the 8th; the upgrade can only run inside it.' },
+    text: (D) => `The tech lead will have production on Postgres 15 by ${D(7)} so metering can use partitioned tables.` },
+  { on: 'schema', from: T.be, to: T.fe, date: 9, waits: ['dash'], crit: 'high', confirmed: true,
+    text: (D) => `The backend developer will have the usage tables and ingest pipeline live in staging by ${D(9)}.` },
+  { on: 'secrev', from: T.lead, to: T.ops, date: 12, waits: ['release'], crit: 'high', confirmed: true,
+    text: (D) => `The tech lead will complete the v3.0 billing security review by ${D(12)}.` },
+  { on: 'qav3', from: T.qa, to: T.ops, date: 13, waits: ['release'], crit: 'high', confirmed: true,
+    confidence: { level: 'low', note: 'The rating engine and the dashboard reach QA two days before the date at best.' },
+    text: (D) => `QA will sign off v3.0 regression and billing accuracy by ${D(13)}.` },
+  { on: 'docs', from: T.support, to: T.customers, date: 13, waits: [], crit: 'normal', confirmed: false,
+    text: (D) => `Support will publish the usage billing help articles by ${D(13)}, before launch.` },
+  { on: 'release', from: T.ops, to: T.customers, date: 14, waits: ['announce'], crit: 'critical', confirmed: true,
+    text: (D) => `The DevOps engineer will release v3.0 to production by ${D(14)}, the launch date announced to customers.` },
 ];
+
+// Exported for tests (src/seed/__tests__/scenario.test.js), which check the scenario holds together.
+export const SCENARIO = { TASKS, EVIDENCE, COMMITMENTS };
 
 // ---------- Jira helpers (as the app; seeding is limited to project administrators) ----------
 
@@ -221,15 +260,35 @@ async function seedCommitments(projectKey, ownerAccountId, D, carry) {
   if ((await commitmentsForProject(projectKey)).some((c) => c.demo)) return { step: 'commitments', next: 'evaluate', offset: 0 };
 
   const now = new Date().toISOString();
+  const earlier = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
   await inBatches(COMMITMENTS.map((spec, order) => ({ spec, order })), 4, async ({ spec, order }) => {
     const statement = spec.text(D);
+    // History as it would have built up: recorded and confirmed a few days ago, plus an accepted
+    // date change for the promises that already moved once.
+    const history = [{ type: 'created', at: earlier(4), by: ownerAccountId, via: 'captured from a Jira comment' }];
+    if (spec.confirmed) history.push({ type: 'confirmed', at: earlier(4), by: ownerAccountId, authority: 'owner' });
+    if (spec.moved) {
+      const change = { oldDate: D(spec.moved.from), newDate: D(spec.date), reason: spec.moved.reason, proposedBy: ownerAccountId, proposedAt: earlier(2) };
+      history.push({ type: 'change_proposed', at: earlier(2), by: ownerAccountId, change },
+        { type: 'change_accepted', at: earlier(2), by: ownerAccountId, authority: 'owner', change, fromDate: D(spec.moved.from), toDate: D(spec.date) });
+    }
+    const extra = {};
+    if (spec.propose) {
+      extra.pendingChange = { id: `chg-demo-${order}`, oldDate: D(spec.date), newDate: D(spec.propose.date), oldStatement: null, newStatement: null,
+        reason: spec.propose.reason, proposedBy: ownerAccountId, proposedAt: now };
+      history.push({ type: 'change_proposed', at: now, by: ownerAccountId, change: extra.pendingChange });
+    }
+    if (spec.confidence) {
+      Object.assign(extra, { confidence: spec.confidence.level, confidenceNote: spec.confidence.note, confidenceUpdatedAt: now });
+      history.push({ type: 'confidence', at: now, by: ownerAccountId, level: spec.confidence.level, note: spec.confidence.note });
+    }
     const source = await jira(route`/rest/api/3/issue/${key[spec.on]}/comment`, 'POST', { body: adf(`Agreed: ${statement}`) });
     await putCommitment({
       id: `cmt-${randomUUID()}`, type: 'commitment', projectKey, statement, providerTeam: spec.from, recipientTeam: spec.to,
       committedDate: D(spec.date), deliverableIssueKey: key[spec.on], dependentIssueKeys: spec.waits.map((w) => key[w]),
       ownerId: ownerAccountId, criticality: spec.crit, risk: 'unknown', lifecycle: 'open',
-      sourceRef: { kind: 'comment', issueKey: key[spec.on], id: String(source.id) }, capturedAt: now, history: [],
-      demo: true, seedOrder: order,
+      sourceRef: { kind: 'comment', issueKey: key[spec.on], id: String(source.id) }, capturedAt: earlier(4), capturedBy: ownerAccountId,
+      history, ...extra, demo: true, seedOrder: order,
       ...(spec.confirmed
         ? { confirmation: 'confirmed', confirmedBy: ownerAccountId, confirmedAt: now, authority: 'owner' }
         : { confirmation: 'proposed' }),
@@ -239,14 +298,14 @@ async function seedCommitments(projectKey, ownerAccountId, D, carry) {
   const decision = (statement, rules) => ({
     id: `dec-${randomUUID()}`, type: 'decision', projectKey, statement, rules, status: 'active', revision: 1,
     confirmation: 'confirmed', confirmedBy: ownerAccountId, confirmedAt: now, authority: 'owner',
-    ownerId: ownerAccountId, sourceRef: { kind: 'issue', issueKey: key.payapi }, capturedAt: now, demo: true,
+    ownerId: ownerAccountId, sourceRef: { kind: 'issue', issueKey: key.release }, capturedAt: now, demo: true,
   });
   for (const d of [
-    decision('Payments changes reach customers only after security review is approved.', [{
-      ruleId: 'r1', effect: 'REQUIRE', actionType: 'CUSTOMER_RELEASE', scope: { component: 'payments' },
+    decision('Billing changes reach customers only after the security review is approved.', [{
+      ruleId: 'r1', effect: 'REQUIRE', actionType: 'CUSTOMER_RELEASE', scope: { component: 'billing' },
       condition: { field: 'securityReviewStatus', op: 'EQUALS', value: 'APPROVED' } }]),
-    decision('Mock payment endpoints may be used for internal integration only.', [{
-      ruleId: 'r1', effect: 'ALLOW_IF', actionType: 'USE_MOCK_ENDPOINTS', scope: { component: 'payments' },
+    decision('Mock billing endpoints may be used for internal integration only.', [{
+      ruleId: 'r1', effect: 'ALLOW_IF', actionType: 'USE_MOCK_ENDPOINTS', scope: { component: 'billing' },
       condition: { field: 'audience', op: 'EQUALS', value: 'internal' } }]),
   ]) await putDecision(d);
   return { step: 'commitments', next: 'evaluate', offset: 0, commitments: COMMITMENTS.length };

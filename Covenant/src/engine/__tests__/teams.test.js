@@ -25,7 +25,7 @@ describe('team resolution', () => {
 
   it('buckets status: proposed first, then breached beats at risk', () => {
     expect([proposal, payments2, platform, payments, c({ risk: 'unknown' }), c({ lifecycle: 'fulfilled' })].map(statusOf))
-      .toEqual(['proposed', 'breached', 'at_risk', 'on_track', 'unknown', 'delivered']);
+      .toEqual(['proposed', 'breached', 'at_risk', 'on_track', 'on_track', 'delivered']);   // no forecast yet: on track
   });
 });
 
@@ -100,5 +100,17 @@ describe('filters', () => {
   it('counts active filters', () => {
     expect(activeFilterCount({})).toBe(0);
     expect(activeFilterCount({ team: 'X', statuses: ['at_risk'], includeProposed: false })).toBe(3);
+  });
+});
+
+describe('loops (circular promises)', () => {
+  const p = (id, from, to) => ({ id, providerTeam: from, recipientTeam: to, confirmation: 'confirmed', lifecycle: 'open', risk: 'on_track' });
+  it('finds each loop once, in arrow order, with its promises; ignores chains', async () => {
+    const { teamLoops, filterCommitments } = await import('../teams.js');
+    const list = [p('1', 'A', 'B'), p('2', 'B', 'C'), p('3', 'C', 'A'), p('4', 'C', 'D'), p('5', 'X', 'Y'), p('6', 'Y', 'X')];
+    const loops = teamLoops(list);
+    expect(loops.map((l) => l.title).sort()).toEqual(['A → B → C → A', 'X → Y → X']);
+    expect(loops.find((l) => l.names.includes('A')).commitmentIds.sort()).toEqual(['1', '2', '3']);
+    expect(filterCommitments(list, { inLoop: true }).map((c) => c.id).sort()).toEqual(['1', '2', '3', '5', '6']);
   });
 });

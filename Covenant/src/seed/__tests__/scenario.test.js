@@ -1,0 +1,82 @@
+import { describe, it, expect, vi } from 'vitest';
+
+// The seed module talks to Jira and storage; only its scenario data is under test here.
+vi.mock('@forge/api', () => ({ default: {}, route: () => '' }));
+vi.mock('../../adapters/store.js', () => ({}));
+vi.mock('../../triggers/evaluate.js', () => ({}));
+
+const { SCENARIO } = await import('../seed.js');
+const { TASKS, EVIDENCE, COMMITMENTS } = SCENARIO;
+const ids = new Set(TASKS.map((t) => t.id));
+
+describe('demo scenario', () => {
+  it('has 20 tasks with unique ids and summaries', () => {
+    expect(TASKS).toHaveLength(20);
+    expect(ids.size).toBe(20);
+    expect(new Set(TASKS.map((t) => t.summary)).size).toBe(20);
+  });
+
+  it('only refers to tasks that exist', () => {
+    for (const t of TASKS) for (const b of t.blocks) expect(ids.has(b), `${t.id} blocks ${b}`).toBe(true);
+    for (const [id] of EVIDENCE) expect(ids.has(id), id).toBe(true);
+    for (const c of COMMITMENTS) {
+      expect(ids.has(c.on), c.on).toBe(true);
+      for (const w of c.waits) expect(ids.has(w), w).toBe(true);
+    }
+  });
+
+  it('lists commitments upstream first, so scoring sees the risk they depend on', () => {
+    // A commitment whose deliverable waits on another commitment must come after it.
+    COMMITMENTS.forEach((c, i) => {
+      const upstream = COMMITMENTS.findIndex((u) => u.waits.includes(c.on));
+      if (upstream >= 0) expect(upstream, `${c.on} after its upstream`).toBeLessThan(i);
+    });
+  });
+
+  it('mixes feature work and maintenance, with each commitment owned by the deliverable\'s team', () => {
+    const team = Object.fromEntries(TASKS.map((t) => [t.id, t.team]));
+    for (const c of COMMITMENTS) expect(c.from, c.on).toBe(team[c.on]);
+    expect(TASKS.some((t) => t.summary.startsWith('[v2.x]'))).toBe(true);
+    expect(TASKS.some((t) => t.summary.startsWith('[v3.0]'))).toBe(true);
+  });
+});
+
+describe('demo team map', () => {
+  it('has eight roles inside the team, each doing varied work', () => {
+    const outside = /\((hosting provider|customer|v3\.0 launch)\)/;
+    const roles = [...new Set(TASKS.map((t) => t.team))].filter((t) => !outside.test(t));
+    expect(roles).toHaveLength(8);
+    // most roles carry more than one task, mixing upkeep and feature work where it fits
+    expect(roles.filter((r) => TASKS.filter((t) => t.team === r).length > 1).length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('has exactly one loop (backend developer <-> tech lead), drawn in a frame, with no backward arrows', async () => {
+    const { graphModel, layoutGraph } = await import('../../engine/graphLayout.js');
+    const commitments = COMMITMENTS.map((c, i) => ({ id: `c${i}`, confirmation: 'confirmed', lifecycle: 'open', risk: 'on_track',
+      providerTeam: c.from, recipientTeam: c.to, deliverableIssueKey: c.on, dependentIssueKeys: c.waits,
+      statement: '', committedDate: '2026-12-21', urgency: { level: 'none', score: 0 } }));
+    const g = layoutGraph(graphModel(commitments));
+    expect(g.groups.map((gr) => [...gr.names].sort())).toEqual([['Backend developer', 'Tech lead']]);
+    expect(g.edges.filter((e) => e.back)).toHaveLength(0);
+    expect(Math.max(...g.nodes.map((n) => n.layer))).toBeLessThanOrEqual(6);
+  });
+});
+
+describe('demo suggestions and renegotiation', () => {
+  it('leaves four hand-offs between roles without a promise, for the Suggestions tab', async () => {
+    const { suggestCommitments } = await import('../../engine/suggest.js');
+    const { teamSlug } = await import('../../engine/teams.js');
+    const issues = TASKS.map((t) => ({ key: t.id, summary: t.summary, projectKey: 'D', labels: [`team-${teamSlug(t.team)}`], blocks: t.blocks }));
+    const commitments = COMMITMENTS.map((c, i) => ({ id: `c${i}`, providerTeam: c.from, recipientTeam: c.to,
+      deliverableIssueKey: c.on, dependentIssueKeys: c.waits }));
+    expect(suggestCommitments(issues, commitments).map((s) => s.id).sort())
+      .toEqual(['dash>qav3', 'docs>announce', 'rating>qav3', 'spec>design']);
+  });
+
+  it('has one pending change, one earlier date move and one low-confidence promise', () => {
+    expect(COMMITMENTS.filter((c) => c.propose).map((c) => c.on)).toEqual(['pg']);
+    expect(COMMITMENTS.filter((c) => c.moved).map((c) => c.on)).toEqual(['proto']);
+    expect(COMMITMENTS.filter((c) => c.confidence?.level === 'low').map((c) => c.on)).toEqual(['qav3']);
+    for (const c of COMMITMENTS.filter((x) => x.propose)) expect(c.propose.date).toBeGreaterThan(c.date);
+  });
+});

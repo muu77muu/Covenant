@@ -17,6 +17,7 @@
     "@forge/kvs": "^2.1.5",
     "@forge/react": "^12.6.2",
     "@forge/resolver": "^2.0.2",
+    "@forge/teamwork-graph": "^5.5.0",
     "react": "^18.3.1"
   },
   "devDependencies": {

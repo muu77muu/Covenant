@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box, Button, ButtonGroup, DatePicker, Heading, Inline, Lozenge, SectionMessage, Select, Spinner, Stack, Strong, Text,
-  Textfield, User, UserPicker,
+  TextArea, Textfield, User, UserPicker,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { describeReason } from '../engine/risk.js';
+import { describeChange, describeEvent } from '../engine/history.js';
 
 // "Covenant" issue panel: shows the commitments and decisions that govern this issue, lets the owner
 // update their forecast, lets the owner / a project admin confirm proposals, and lets someone with
@@ -12,23 +14,12 @@ import { invoke } from '@forge/bridge';
 const RISK = {
   at_risk:  { label: 'At risk',  appearance: 'removed' },
   on_track: { label: 'On track', appearance: 'success' },
-  unknown:  { label: 'Unknown',  appearance: 'default' },
 };
 
-// Plain-language reasons (mirrors describeReason in src/engine/risk.js).
-const REASON = {
-  forecast_slip: (n) => `forecast is ${n} day(s) after the committed date`,
-  downstream_conflict: () => 'work that depends on it becomes late',
-  deadline_passed: () => 'the committed date has passed without delivery',
-  delivered_late: () => 'delivered after the committed date',
-  delivered: () => 'delivered on time',
-  no_current_forecast: () => 'no due date or owner forecast to check against',
-  not_confirmed: () => 'waiting for the owner or a project admin to confirm',
-};
-const describeReason = (code) => { const [k, n] = String(code).split(':'); return REASON[k] ? REASON[k](n) : code; };
+// Plain-language reasons come from the risk engine itself (describeReason), so wording stays in one place.
 
 const RiskLozenge = ({ risk }) => {
-  const r = RISK[risk] ?? RISK.unknown;
+  const r = RISK[risk] ?? RISK.on_track;   // not scored yet / no forecast: nothing says it is late
   return <Lozenge appearance={r.appearance}>{r.label}</Lozenge>;
 };
 
@@ -163,6 +154,98 @@ const Teams = ({ c, onAction }) => {
   );
 };
 
+// The owner's confidence that the promise makes its date. Low makes it at risk straight away.
+const CONFIDENCE_OPTIONS = [
+  { value: 'high', label: 'High: it will make the date' },
+  { value: 'medium', label: 'Medium: probably, but something could slip' },
+  { value: 'low', label: 'Low: unlikely to make the date' },
+];
+const Confidence = ({ c, me, onAction }) => {
+  const [level, setLevel] = useState(c.confidence ?? null);
+  const [note, setNote] = useState('');
+  const owner = c.ownerId === me && c.confirmation === 'confirmed' && c.lifecycle !== 'fulfilled';
+  if (!owner && !c.confidence) return null;
+  return (
+    <Stack space="space.050">
+      <Heading as="h5">Confidence</Heading>
+      <Text>{c.confidence
+        ? `Owner: ${c.confidence}${c.confidenceNote ? ` (${c.confidenceNote})` : ''}, set ${String(c.confidenceUpdatedAt).slice(0, 10)}.`
+        : 'You have not said how confident you are yet. It counts for a week.'}</Text>
+      {owner && (
+        <Inline space="space.100" alignBlock="end" shouldWrap>
+          <Select spacing="compact" options={CONFIDENCE_OPTIONS} placeholder="How confident are you?"
+            value={CONFIDENCE_OPTIONS.find((o) => o.value === level) ?? null} onChange={(o) => setLevel(o?.value ?? null)} />
+          <Textfield isCompact width={220} placeholder="What it depends on (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Button spacing="compact" isDisabled={!level} onClick={() => onAction('setConfidence', { id: c.id, level, note })}>Save confidence</Button>
+        </Inline>
+      )}
+    </Stack>
+  );
+};
+
+// Renegotiation: propose a new date or wording with a reason; the other side accepts or rejects.
+const Change = ({ c, onAction }) => {
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState('');
+  const [wording, setWording] = useState('');
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const p = c.pendingChange;
+  if (p) {
+    return (
+      <SectionMessage appearance="information" title="A change to this promise is waiting for an answer">
+        <Stack space="space.100">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Text>Proposed by</Text><User accountId={p.proposedBy} /><Text>{`on ${p.proposedAt.slice(0, 10)}: ${describeChange(p)}`}</Text>
+          </Inline>
+          {p.newStatement && <Text>{`New wording: "${p.newStatement}"`}</Text>}
+          {c.canDecide ? (
+            <Inline space="space.100" alignBlock="end" shouldWrap>
+              <Textfield isCompact width={240} placeholder="Note to the proposer (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+              <Button spacing="compact" appearance="primary" onClick={() => onAction('decideChange', { id: c.id, accept: true, note })}>Accept</Button>
+              <Button spacing="compact" onClick={() => onAction('decideChange', { id: c.id, accept: false, note })}>Reject</Button>
+            </Inline>
+          ) : <Text>The other side of the promise, or a project admin, decides. Until then it keeps its current date.</Text>}
+        </Stack>
+      </SectionMessage>
+    );
+  }
+  if (!c.canPropose) return null;
+  if (!open) return <Button spacing="compact" onClick={() => setOpen(true)}>Propose a new date or scope</Button>;
+  return (
+    <Stack space="space.100">
+      <Heading as="h5">Propose a change</Heading>
+      <Text>The other side has to accept it; the promise keeps its current date until then.</Text>
+      <DatePicker value={date} onChange={setDate} />
+      <TextArea placeholder="New wording (optional, for a change of scope)" value={wording} onChange={(e) => setWording(e.target.value)} />
+      <TextArea placeholder="Why it has to change (required)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      <ButtonGroup>
+        <Button appearance="primary" isDisabled={!reason.trim() || (!date && !wording.trim())}
+          onClick={() => onAction('proposeChange', { id: c.id, newDate: date || null, newStatement: wording, reason })}>Propose change</Button>
+        <Button appearance="subtle" onClick={() => setOpen(false)}>Cancel</Button>
+      </ButtonGroup>
+    </Stack>
+  );
+};
+
+// What happened to the promise, newest first (the last 8 entries).
+const History = ({ c }) => {
+  const list = [...(c.history ?? [])].reverse().slice(0, 8);
+  if (!list.length) return null;
+  return (
+    <Stack space="space.050">
+      <Heading as="h5">{c.slips > 0 ? `History (date moved ${c.slips}×)` : 'History'}</Heading>
+      {list.map((h, i) => (
+        <Inline key={`${h.at}-${i}`} space="space.100" alignBlock="center" shouldWrap>
+          <Text size="small">{String(h.at).slice(0, 10)}</Text>
+          <Text size="small">{describeEvent(h)}</Text>
+          {h.by && <User accountId={h.by} />}
+        </Inline>
+      ))}
+    </Stack>
+  );
+};
+
 // Teamwork Graph context for the deliverable: who owns it and whether code is moving on it.
 const TeamworkGraph = ({ twg }) => {
   if (!twg) return null;
@@ -206,13 +289,16 @@ const Commitment = ({ c, me, onAction }) => {
         {c.confirmation !== 'confirmed'
           ? <Text>Covenant starts tracking risk once the owner or a project admin confirms this commitment.</Text>
           : (c.riskReasons ?? []).length > 0 && <Text>Why: {c.riskReasons.map(describeReason).join(' · ')}</Text>}
+        {(c.signals ?? []).length > 0 && <Text>Also: {c.signals.map(describeReason).join(' · ')}</Text>}
         {(c.impact ?? []).filter((i) => i.days).map((i) => (
           <Text key={i.issueKey}>{i.issueKey}: {i.days} day(s) late ({i.kind})</Text>
         ))}
         <Teams c={c} onAction={onAction} />
         <Urgency c={c} onAction={onAction} />
         <TeamworkGraph twg={c.teamworkGraph} />
-        {c.renegotiationPending && <SectionMessage appearance="warning"><Text>An approved recovery changes the deliverable date: renegotiate with {c.recipientTeam}.</Text></SectionMessage>}
+        {c.renegotiationPending && <SectionMessage appearance="warning"><Text>An approved recovery changes the deliverable date: renegotiate with {c.recipientTeam} (Propose a new date below).</Text></SectionMessage>}
+        <Change c={c} onAction={onAction} />
+        <Confidence c={c} me={me} onAction={onAction} />
 
         {c.confirmation !== 'confirmed' && (
           <Button appearance="primary" onClick={() => onAction('confirmRecord', { id: c.id, type: 'commitment' })}>Confirm commitment</Button>
@@ -223,6 +309,7 @@ const Commitment = ({ c, me, onAction }) => {
             <Button isDisabled={!forecast} onClick={() => onAction('setForecast', { id: c.id, date: forecast })}>Update my forecast</Button>
           </Inline>
         )}
+        <History c={c} />
         {(c.interventions ?? []).length > 0 && (
           <Stack space="space.100">
             <Heading as="h4">Recovery proposals</Heading>

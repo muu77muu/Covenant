@@ -1,11 +1,22 @@
 import api, { route } from '@forge/api';
 import { randomUUID } from 'node:crypto';
-import { listProjects, commitmentsForProject, getCommitment, putCommitment } from '../adapters/store.js';
+import { listProjects, commitmentsForProject, getCommitment, putCommitment, dismissSuggestion,
+  loopAcks, acknowledgeLoop } from '../adapters/store.js';
 import { redact, isProjectAdmin } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { CRITICALITY } from '../engine/urgency.js';
-import { fetchIssue, teamFieldId, teamFromField } from '../adapters/jira.js';
+import { fetchIssue } from '../adapters/jira.js';
+import { searchIssues } from '../adapters/jiraSearch.js';
+import { findSuggestions } from '../actions/suggestions.js';
+import { confirmCommitmentCore } from '../actions/agent.js';
+import { checkEvidence, dueSoon } from '../actions/evidence.js';
+import { getConnection, publishCommitments } from '../adapters/graphConnector.js';
+import { queryKeys, cloudIdFrom } from '../adapters/teamworkGraph.js';
 import { requestConfirmation } from '../triggers/notify.js';
+import { proposeChangeCore, decideChangeCore, setConfidenceCore } from '../actions/changes.js';
+import { mayPropose, mayDecide } from '../engine/changes.js';
+import { logEvent, slipCount, recentHistory } from '../engine/history.js';
+import { teamLoops } from '../engine/teams.js';
 
 // Operator board: the backend shared by the project page ("Covenant cross-team commitments",
 // scoped to one project) and the global page ("Covenant team dependencies", every project).
@@ -30,6 +41,13 @@ const lean = (c) => ({
   jiraProviderTeam: c.jiraProviderTeam ?? null, jiraRecipientTeam: c.jiraRecipientTeam ?? null,
   impact: (c.impact ?? []).map((i) => ({ issueKey: i.issueKey, days: i.days })),
   upstream: c.upstream ?? [], lastEvaluatedAt: c.lastEvaluatedAt ?? null,
+  // progress signals, renegotiation and history (details view, what-if, Needs attention)
+  forecastOn: c.forecast?.date ?? null, forecastSource: c.forecast?.source ?? null, signals: c.signals ?? [],
+  confidence: c.confidence ?? null, confidenceNote: c.confidenceNote ?? null, confidenceUpdatedAt: c.confidenceUpdatedAt ?? null,
+  remainingDays: c.remainingDays ?? null, releases: c.releases ?? [], capturedBy: c.capturedBy ?? null,
+  pendingChange: c.pendingChange ?? null, slips: slipCount(c), history: recentHistory(c, 15),
+  // Teamwork Graph snapshot (engine/graphEvidence.js): owning team and linked code activity
+  graphEvidence: c.graphEvidence ?? null,
 });
 
 // Caches "is the user an admin of project X?" for one request.
@@ -72,9 +90,16 @@ export function defineBoard(resolver, scopeOf) {
     const admin = adminCache();
     const commitments = [];
     for (const c of visible) {
+      const isAdmin = await admin(c.projectKey);
       commitments.push({ ...lean(c),
-        canManage: c.ownerId === context.accountId || (await admin(c.projectKey)) });
+        canManage: c.ownerId === context.accountId || isAdmin,
+        canPropose: c.lifecycle !== 'fulfilled' && !c.pendingChange && mayPropose(c, context.accountId, isAdmin),
+        canDecide: mayDecide(c, context.accountId, isAdmin),
+        isOwner: c.ownerId === context.accountId });
     }
+    // Who acknowledged which loop, for the loops on screen only.
+    const acks = await loopAcks();
+    const loopIds = new Set(teamLoops(visible.filter((c) => c.lifecycle !== 'fulfilled')).map((l) => l.id));
     return {
       scope: projectKey ? { kind: 'project', projectKey } : { kind: 'global' },
       me: context.accountId,
@@ -83,7 +108,9 @@ export function defineBoard(resolver, scopeOf) {
       commitments,
       hidden: all.length - visible.length,
       truncated,
+      loopAcks: Object.fromEntries(Object.entries(acks).filter(([id]) => loopIds.has(id))),
       today: new Date().toISOString().slice(0, 10),
+      graph: await graphStatus(),
     };
   }));
 
@@ -130,36 +157,97 @@ export function defineBoard(resolver, scopeOf) {
       providerTeam: text(payload.providerTeam, 100) || null, recipientTeam: text(payload.recipientTeam, 100) || null,
       committedDate: payload.committedDate, deliverableIssueKey: deliverable, dependentIssueKeys: dependents,
       ownerId, criticality, risk: 'unknown', lifecycle: 'open', history: [] };
+    logEvent(c, 'created', { by: context.accountId, via: payload.fromSuggestion ? 'suggested from a Jira link' : 'board' }, now);
 
-    let confirmed = false;
-    if (payload.confirmNow) {
-      const mayConfirm = ownerId === context.accountId || (await isProjectAdmin(projectKey));
-      if (!mayConfirm) return fail('Only the owner or a project administrator can confirm. Untick "Confirm now" to save it as a proposal for the owner.');
-      Object.assign(c, { confirmation: 'confirmed', confirmedBy: context.accountId, confirmedAt: now,
-        authority: ownerId === context.accountId ? 'owner' : 'delegate' });
-      confirmed = true;
-    }
+    // Every new commitment starts as "awaiting confirmation", whoever creates it. It is tracked,
+    // scored and escalated only once its owner (or a project admin) confirms it, with the Confirm
+    // button on the board or the issue panel. Someone else named as owner is @mentioned and asked.
     await putCommitment(c);
     await reevaluate(c.id);
-    const asked = !confirmed && ownerId !== context.accountId && (await requestConfirmation(c, context.accountId));
-    return { ok: true, id: c.id, confirmed, asked, issueTitle: issue.fields.summary,
-      message: confirmed
-        ? `Commitment on ${deliverable} created and confirmed. It is now tracked and scored.`
-        : `Commitment on ${deliverable} saved as a proposal.${asked ? ' The owner was @mentioned on the issue and asked to confirm it.' : ' The owner or a project admin confirms it from this page or the issue panel.'}` };
+    const asked = ownerId !== context.accountId && (await requestConfirmation(c, context.accountId));
+    const canConfirm = ownerId === context.accountId || (await isProjectAdmin(projectKey));
+    return { ok: true, id: c.id, confirmed: false, asked, canConfirm, issueTitle: issue.fields.summary,
+      message: `Commitment on ${deliverable} created and awaiting confirmation.`
+        + (asked ? ' The owner was @mentioned on the issue and asked to confirm it.' : '')
+        + (canConfirm ? ' You can confirm it now.' : ' The owner or a project admin confirms it from this page or the issue panel.') };
   }));
 
   // Confirms a proposed commitment from the board. Same rule as the issue panel.
   resolver.define('confirmCommitment', safe(async ({ payload = {}, context }) => {
     const c = await scopedCommitment(payload.id, scopeOf(context));
     if (!c) return fail('Commitment not found.');
-    if (c.confirmation === 'confirmed') return { ok: true };
-    const mayConfirm = c.ownerId === context.accountId || (await isProjectAdmin(c.projectKey));
-    if (!mayConfirm) return fail('Only the owner or a project administrator can confirm this commitment.');
-    Object.assign(c, { confirmation: 'confirmed', confirmedBy: context.accountId, confirmedAt: new Date().toISOString(),
-      authority: c.ownerId === context.accountId ? 'owner' : 'delegate' });
-    await putCommitment(c);
-    await reevaluate(c.id);
+    await confirmCommitmentCore(c, context.accountId);
     return { ok: true };
+  }));
+
+  // Renegotiation (see src/actions/changes.js): one side proposes a new date or wording with a
+  // reason; the other side, or a project admin, accepts or rejects it.
+  resolver.define('proposeChange', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context));
+    if (!c) return fail('Commitment not found.');
+    return proposeChangeCore(c, payload, context.accountId);
+  }));
+
+  resolver.define('decideChange', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context));
+    if (!c) return fail('Commitment not found.');
+    return decideChangeCore(c, payload, context.accountId);
+  }));
+
+  // The owner's confidence that the promise makes its date (high, medium, low).
+  resolver.define('setConfidence', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context));
+    if (!c) return fail('Commitment not found.');
+    return setConfidenceCore(c, payload, context.accountId);
+  }));
+
+  // Marks a loop (circular dependency) as being handled, with a note; clear: true removes that.
+  // Anyone who can see the board may do this: it is a note for the others, not a change to a promise.
+  resolver.define('acknowledgeLoop', safe(async ({ payload = {}, context }) => {
+    const id = typeof payload.id === 'string' ? payload.id.slice(0, 500) : '';
+    if (!id) return fail('Which loop?');
+    const note = (typeof payload.note === 'string' ? payload.note.trim() : '').slice(0, 300);
+    await acknowledgeLoop(id, payload.clear ? null : { by: context.accountId, at: new Date().toISOString(), note: note || null });
+    return { ok: true };
+  }));
+
+  // Suggested promises: Blocks links in Jira between issues of different teams (or people, or
+  // projects) that no promise covers yet (engine/suggest.js). Read as the user.
+  resolver.define('getSuggestions', safe(async ({ context }) => {
+    const projectKey = scopeOf(context);
+    const { all } = await load(projectKey);
+    return { suggestions: await findSuggestions(projectKey, all) };
+  }));
+
+  resolver.define('dismissSuggestion', safe(async ({ payload = {}, context }) => {
+    const id = String(payload.id ?? '');
+    if (!/^[A-Z][A-Z0-9_]+-\d+>[A-Z][A-Z0-9_]+-\d+$/.test(id)) return fail('Not a suggestion id.');
+    await dismissSuggestion(scopeOf(context) ?? 'global', id);
+    return { ok: true };
+  }));
+
+  // Teamwork Graph, read side: owning team and linked code activity for the open promises due in
+  // the next two weeks (at most 10 per click), read AS THE USER and saved on each promise.
+  resolver.define('checkDeliveryEvidence', safe(async ({ context }) => {
+    const { all } = await load(scopeOf(context));
+    const visible = (await redact(all)).filter((c) => !c.restricted);
+    const list = dueSoon(visible, new Date().toISOString().slice(0, 10));
+    if (!list.length) return { ok: true, configured: true, checked: 0, rows: [], note: 'No open, confirmed promise is due in the next 14 days.' };
+    return { ok: true, ...(await checkEvidence(list, cloudIdFrom(context))) };
+  }));
+
+  // Teamwork Graph, write side: sends the promises in scope to the graph now, instead of waiting
+  // for their next save. Project admins only (on the global page: admin of each promise's project).
+  resolver.define('syncGraph', safe(async ({ context }) => {
+    if (!(await getConnection())) return fail('The Covenant connector is not connected yet. A site admin connects it in Atlassian Administration → Apps → Connected apps → Covenant → Connections.');
+    const { all } = await load(scopeOf(context));
+    const admin = adminCache();
+    const mine = [];
+    for (const c of all) if (await admin(c.projectKey)) mine.push(c);
+    if (!mine.length) return fail('Only a project administrator can send promises to Teamwork Graph.');
+    const r = await publishCommitments(mine, { force: true });
+    return { ok: !r.error || r.sent > 0, ...r,
+      message: `${r.sent} promise(s) sent to Teamwork Graph${r.rejected ? `, ${r.rejected} rejected (see the app logs)` : ''}.` };
   }));
 
   // Re-evaluates one commitment now (risk, urgency, escalations).
@@ -237,6 +325,14 @@ export function defineBoard(resolver, scopeOf) {
   }));
 }
 
+// Is Teamwork Graph wired up? reading: the persisted query keys are set; publishing: an admin
+// connected the Covenant connector, so promises are written into the graph.
+async function graphStatus() {
+  const keys = queryKeys();
+  const conn = await getConnection().catch(() => null);
+  return { reading: Boolean(keys.teams || keys.activity), publishing: Boolean(conn), connectedAt: conn?.at ?? null };
+}
+
 // ---------- helpers for the form and the task map ----------
 
 // accountId -> display name, read as the user.
@@ -248,22 +344,6 @@ async function displayNames(accountIds) {
     if (res.ok) for (const u of (await res.json()).values ?? []) out[u.accountId] = u.displayName;
   }
   return out;
-}
-
-async function searchIssues(jql, max) {
-  const teamField = await teamFieldId();
-  const fields = ['summary', 'duedate', 'status', 'assignee', 'project', 'timeestimate', 'labels', 'resolutiondate', 'issuelinks', ...(teamField ? [teamField] : [])].join(',');
-  const res = await api.asUser().requestJira(route`/rest/api/3/search/jql?${new URLSearchParams({ jql, fields, maxResults: String(max) })}`);
-  if (!res.ok) return [];
-  return ((await res.json()).issues ?? []).map(({ key, fields: f }) => ({
-    key, summary: f.summary, dueDate: f.duedate ?? null, status: f.status?.name ?? null, projectKey: f.project?.key,
-    remainingDays: f.timeestimate != null ? Math.ceil(f.timeestimate / 3600 / 8) : null,
-    assignee: f.assignee ? { accountId: f.assignee.accountId, displayName: f.assignee.displayName } : null,
-    team: teamField ? teamFromField(f[teamField])?.name ?? null : null,
-    labels: f.labels ?? [], resolved: Boolean(f.resolutiondate),
-    // "Blocks" link: when this issue holds outwardIssue X, this issue blocks X
-    blocks: (f.issuelinks ?? []).filter((l) => l.type?.name === 'Blocks' && l.outwardIssue).map((l) => l.outwardIssue.key),
-  }));
 }
 
 const dedupePeople = (list) => {

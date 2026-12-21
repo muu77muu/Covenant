@@ -1,4 +1,5 @@
 import { kvs, WhereConditions } from '@forge/kvs';
+import { publishCommitment, unpublishCommitments } from './graphConnector.js';
 
 // All persistence goes through this module so the rest of the app never touches Forge storage directly.
 // Each custom entity stores a few indexed attributes plus the full record in `doc`.
@@ -50,6 +51,9 @@ export const putCommitment = async (c) => {
   });
   c.indexedImpactKeys = indexedImpactKeys;
   await rememberProject(c.projectKey);
+  // Keep the promise's copy in Teamwork Graph up to date (does nothing until an admin connects the
+  // Covenant connector, and nothing when no searchable detail changed). Never throws.
+  await publishCommitment(c);
 };
 
 export const getCommitment = async (id) => (await kvs.entity('commitment').get(id))?.doc;
@@ -61,6 +65,7 @@ export const deleteCommitment = async (c) => {
   }
   for (const iv of await interventionsForCommitment(c.id)) await kvs.entity('intervention').delete(iv.id);
   await kvs.entity('commitment').delete(c.id);
+  await unpublishCommitments([c.id]);
 };
 
 export const recordsForIssue = async (issueKey) => {
@@ -128,3 +133,26 @@ export const putApproval = async (a) => {
 
 export const getApprovalByExecutionId = async (executionId) =>
   (await kvs.entity('approval').get(executionId))?.doc;
+
+// ---------- small per-scope settings (plain KVS keys) ----------
+// scope: a project key, or 'global' for the team dependencies page.
+
+// Suggested promises someone dismissed ("A-1>A-2" link ids), so they are not suggested again.
+const dismissedKey = (scope) => `covenant:dismissed:${scope}`;
+export const dismissedSuggestions = async (scope) => (await kvs.get(dismissedKey(scope))) ?? [];
+export async function dismissSuggestion(scope, id) {
+  const list = await dismissedSuggestions(scope);
+  if (!list.includes(id)) await kvs.set(dismissedKey(scope), [...list, id].slice(-500));
+}
+
+// Loops (circular dependencies) someone acknowledged: { [loopId]: { by, at, note } }. A loop stays
+// listed under Needs attention, but shows who is handling it.
+const LOOP_ACKS_KEY = 'covenant:loop-acks';
+export const loopAcks = async () => (await kvs.get(LOOP_ACKS_KEY)) ?? {};
+export async function acknowledgeLoop(loopId, ack) {
+  const all = await loopAcks();
+  if (ack) all[loopId] = ack; else delete all[loopId];
+  // Keep the newest 200 so the value stays small.
+  const kept = Object.fromEntries(Object.entries(all).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, 200));
+  await kvs.set(LOOP_ACKS_KEY, kept);
+}

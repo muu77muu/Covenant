@@ -10,8 +10,9 @@ const demoActions = ({ busy, run, runSteps }) => [
     (r) => (r.step === 'issues' ? `Created ${r.created.length} tasks and ${r.links} dependency links. Recording commitments…`
       : r.step === 'commitments' ? 'Commitments recorded. Scoring them against Jira…'
         : `Scored ${r.offset} of ${r.total} commitments…`),
-    (r) => `Demo loaded: the Checkout v2 pilot for Acme Retail, 20 tasks and ${r.total} commitments between internal teams, `
-      + 'a payment vendor, a partner bank, a pen-test firm and the customer. Start with "Needs attention" and the Map tab.')}>
+    (r) => `Demo loaded: Orbit v3.0 (usage-based billing), built by an eight-person team that also keeps v2.x running. `
+      + `20 tasks and ${r.total} promises between the roles, the hosting provider and customers, including one circular dependency. `
+      + 'Start with "Needs attention", then the Map tab.')}>
     Load demo data
   </Button>,
   <Button key="clear" appearance="subtle" isDisabled={busy} onClick={() => run('clearDemo', undefined, (r) =>

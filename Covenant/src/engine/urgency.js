@@ -1,4 +1,5 @@
 import { daysBetween } from './dates.js';
+import { slipCount } from './history.js';
 
 // Urgency answers "which commitment needs attention first?" with one explainable number.
 // It is pure (no Forge calls) so it can run anywhere and be unit-tested.
@@ -67,6 +68,19 @@ export function urgencyScore(c, today) {
     add(10, `depends on an at-risk commitment from ${who}`);
   }
 
+  // Softer progress signals (engine/risk.js progressSignals): not at risk on their own, but worth a look.
+  const signals = c.signals ?? [];
+  const stale = signals.find((x) => x.startsWith('stale:'));
+  if (stale) add(8, `no update on the issue for ${stale.split(':')[1]} days`);
+  if (signals.includes('medium_confidence')) add(5, 'owner is only fairly confident');
+  // Teamwork Graph evidence (engine/graphEvidence.js)
+  const noCode = signals.find((x) => x.startsWith('no_code_activity:'));
+  if (noCode) add(8, 'no linked branch, commit or build in Teamwork Graph, and the date is close');
+  if (signals.some((x) => x.startsWith('team_mismatch:'))) add(3, 'Teamwork Graph names a different owning team');
+  if (c.pendingChange) add(5, 'a change to the promise is waiting for an answer');
+  const slips = slipCount(c);
+  if (slips >= 2) add(5, `date already moved ${slips} times`);
+
   const criticality = CRITICALITY.includes(c.criticality) ? c.criticality : 'normal';
   if (criticality !== 'normal') factors.push(`${criticality} criticality`);
   const score = Math.min(100, Math.round(points * WEIGHT[criticality]));
@@ -91,6 +105,11 @@ export function escalationsDue(c, today, nowMs, policy = escalationPolicy()) {
   if (c.risk === 'at_risk' && c.atRiskSince && c.lifecycle !== 'breached'
       && nowMs - Date.parse(c.atRiskSince) >= policy.atRiskHours * 3600 * 1000) {
     push({ key: `at_risk:${c.atRiskSince}`, kind: 'still_at_risk', to: 'escalation' });
+  }
+  // Gone quiet: nobody touched the deliverable for a week while the promise is open. Nudges the
+  // owner once per quiet period (the key is the issue's last update day).
+  if ((c.signals ?? []).some((x) => x.startsWith('stale:')) && c.lifecycle !== 'breached' && c.issueUpdatedOn) {
+    push({ key: `stale:${c.issueUpdatedOn}`, kind: 'stale_nudge', to: 'owner' });
   }
   if (c.lifecycle === 'breached' && policy.breachCriticality.includes(c.criticality)) {
     push({ key: `breach:${c.committedDate}`, kind: 'critical_breach', to: 'escalation' });

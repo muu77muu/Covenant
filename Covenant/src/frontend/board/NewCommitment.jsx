@@ -24,10 +24,10 @@ const CRITICALITY = [
   { value: 'high', label: 'High', help: 'The waiting team cannot meet its own commitments without it. Counts more toward urgency; a breach is escalated to the escalation contact.' },
   { value: 'critical', label: 'Critical', help: 'A customer, launch or compliance date depends on it. Counts most toward urgency; a breach is escalated immediately.' },
 ];
+// Who owns the promise. Either way it is created "awaiting confirmation"; the owner then confirms it.
 const WHO = [
   { name: 'who', value: 'other', label: 'Someone else is accountable: ask them to confirm it' },
-  { name: 'who', value: 'me', label: 'I am accountable for it: confirm it now' },
-  { name: 'who', value: 'admin', label: "I am a project admin confirming it on the owner's behalf" },
+  { name: 'who', value: 'me', label: 'I am accountable for it: I will confirm it' },
 ];
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
 
@@ -58,10 +58,15 @@ const issueLabel = (i) => [i.key, i.summary, i.dueDate ? `due ${i.dueDate}` : 'n
   i.assignee ? i.assignee.displayName : null].filter(Boolean).join(' · ');
 
 export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
+  // preset: values to start from, e.g. a team pair picked on the map, or a suggested promise
+  // (Suggestions tab), which also brings the deliverable, the waiting issue, a date and an owner.
   const [form, setForm] = useState({
-    statement: '', deliverableIssueKey: '', dependentIssueKeys: [], committedDate: '', criticality: 'normal',
+    statement: preset.statement ?? '', deliverableIssueKey: preset.deliverableIssueKey ?? '',
+    dependentIssueKeys: preset.dependentIssueKeys ?? [], committedDate: preset.committedDate ?? '', criticality: 'normal',
     providerTeam: preset.providerTeam ?? '', recipientTeam: preset.recipientTeam ?? '',
-    who: 'other', ownerId: null, confirmingTeam: '',
+    who: preset.ownerId && preset.ownerId === board.me ? 'me' : 'other',
+    ownerId: preset.ownerId && preset.ownerId !== board.me ? preset.ownerId : null, confirmingTeam: '',
+    fromSuggestion: Boolean(preset.fromSuggestion),
   });
   const [options, setOptions] = useState(null);   // getCreateOptions: issues, jiraTeams, people, owners
   const [ctx, setCtx] = useState(null);           // planCommitment: graph, issues, people
@@ -122,6 +127,14 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
 
   // ---------- suggestions ----------
   const issueOptions = allIssues.map((i) => ({ value: i.key, label: issueLabel(i) }));
+  // The chosen team's tasks come first in a dropdown (marked with the team), then every other issue.
+  const teamFirst = (team) => {
+    const mine = new Set(tasksOf(team).map((i) => i.key));
+    return [...allIssues.filter((i) => mine.has(i.key)).map((i) => ({ value: i.key, label: `${team} · ${issueLabel(i)}` })),
+      ...issueOptions.filter((o) => !mine.has(o.value))];
+  };
+  const deliverableOptions = teamFirst(form.providerTeam);
+  const waitingOptions = teamFirst(form.recipientTeam).filter((o) => o.value !== form.deliverableIssueKey);
   const teamOptions = teamNames.map((t) => ({ value: t, label: t }));
 
   // People to ask, grouped by the teams involved; never the creator (they pick "I am accountable").
@@ -145,13 +158,12 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
     return groups.filter((g) => g.title && g.people.length);
   }, [options, ctx, form.providerTeam, form.recipientTeam, allIssues]);
 
-  const confirmNow = form.who !== 'other';
   const ownerId = form.who === 'me' ? board.me : form.ownerId;
   const submit = async () => {
-    if (!ownerId) { setError(form.who === 'admin' ? 'Choose the owner you are confirming for.' : 'Choose who should confirm this promise.'); return; }
+    if (!ownerId) { setError('Choose who should confirm this promise.'); return; }
     setSaving(true); setError(null);
     try {
-      const r = await invoke('createCommitment', { ...form, ownerId, confirmNow,
+      const r = await invoke('createCommitment', { ...form, ownerId,
         committedDate: form.committedDate || plan?.suggested || '' });
       if (r?.error) setError(r.error); else onCreated(r);
     } catch (e) { setError(String(e)); }
@@ -208,23 +220,8 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
             {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
             {!options && <Spinner size="small" label="Loading suggestions" />}
 
-            <Heading as="h4">1. What is delivered</Heading>
-            <Field id="deliverable" label="Deliverable issue" required
-              help={board.scope.projectKey ? `Open issues in ${board.scope.projectKey}, soonest due first. Type any other key to use it.` : 'Recently updated open issues. Type any other key to use it.'}>
-              <Combo id="deliverable" value={form.deliverableIssueKey} options={issueOptions} placeholder="Search or type an issue key"
-                normalize={(v) => v.toUpperCase()} onChange={(v) => setForm((f) => ({ ...f, deliverableIssueKey: v, dependentIssueKeys: [], committedDate: '' }))} />
-            </Field>
-            <Field id="dependents" label="Waiting issues" help="Pre-filled from the deliverable's Blocks links. Add or remove any; their due dates drive the suggested date.">
-              <Combo id="dependents" isMulti value={form.dependentIssueKeys} normalize={(v) => v.toUpperCase()}
-                options={issueOptions.filter((o) => o.value !== form.deliverableIssueKey)} placeholder="Issues that cannot finish without it"
-                onChange={(v) => set('dependentIssueKeys')(v.filter((k) => ISSUE_KEY.test(k)).slice(0, 10))} />
-            </Field>
-            <Field id="statement" label="What is promised" required help="One sentence, as the teams agreed it.">
-              <TextArea id="statement" value={form.statement} maxLength={300} onChange={(e) => set('statement')(e.target.value)}
-                placeholder="Platform delivers the auth token service to Payments" />
-            </Field>
-
-            <Heading as="h4">2. Between which teams</Heading>
+            <Heading as="h4">1. Between which teams</Heading>
+            <Text>Start with the teams: their open tasks are listed below each one, and come first in the issue lists in step 2.</Text>
             <Inline space="space.300" shouldWrap alignBlock="start">
               <Stack space="space.100">
                 <Field id="providerTeam" label="Providing team" help="Type a new name if it is not listed.">
@@ -244,6 +241,22 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
                     ? form.dependentIssueKeys.filter((x) => x !== k) : [...form.dependentIssueKeys, k].slice(0, 10))} />
               </Stack>
             </Inline>
+
+            <Heading as="h4">2. What is delivered</Heading>
+            <Field id="deliverable" label="Deliverable issue" required
+              help={board.scope.projectKey ? `Open issues in ${board.scope.projectKey}, soonest due first. Type any other key to use it.` : 'Recently updated open issues. Type any other key to use it.'}>
+              <Combo id="deliverable" value={form.deliverableIssueKey} options={deliverableOptions} placeholder={form.providerTeam ? `Tasks of ${form.providerTeam} first, or type any key` : "Search or type an issue key"}
+                normalize={(v) => v.toUpperCase()} onChange={(v) => setForm((f) => ({ ...f, deliverableIssueKey: v, dependentIssueKeys: [], committedDate: '' }))} />
+            </Field>
+            <Field id="dependents" label="Waiting issues" help="Pre-filled from the deliverable's Blocks links. Add or remove any; their due dates drive the suggested date.">
+              <Combo id="dependents" isMulti value={form.dependentIssueKeys} normalize={(v) => v.toUpperCase()}
+                options={waitingOptions} placeholder="Issues that cannot finish without it"
+                onChange={(v) => set('dependentIssueKeys')(v.filter((k) => ISSUE_KEY.test(k)).slice(0, 10))} />
+            </Field>
+            <Field id="statement" label="What is promised" required help="One sentence, as the teams agreed it.">
+              <TextArea id="statement" value={form.statement} maxLength={300} onChange={(e) => set('statement')(e.target.value)}
+                placeholder="Platform delivers the auth token service to Payments" />
+            </Field>
 
             <Heading as="h4">3. When, and how critical</Heading>
             {loadingPlan && <Spinner size="small" label="Reading deadlines from Jira" />}
@@ -285,12 +298,12 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
             </Stack>
 
             <Heading as="h4">4. Who confirms it</Heading>
-            <Text>A promise is tracked, scored and escalated only after the person accountable for it confirms it.</Text>
+            <Text>New promises start as "Awaiting confirmation". They are tracked, scored and escalated once the person accountable (or a project admin) confirms them.</Text>
             <RadioGroup name="who" options={WHO} value={form.who}
               onChange={(e) => setForm((f) => ({ ...f, who: e.target.value, ownerId: null }))} />
             {form.who !== 'me' && (
               <Stack space="space.100">
-                <Text>{form.who === 'admin' ? 'Who owns it?' : 'Who should confirm it? Covenant @mentions them on the deliverable issue.'}</Text>
+                <Text>Who should confirm it? Covenant @mentions them on the deliverable issue.</Text>
                 {peopleGroups.map((g) => (
                   <Stack key={g.title} space="space.050">
                     <Text size="small" weight="semibold">{g.title}</Text>
@@ -302,13 +315,11 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
                     </Inline>
                   </Stack>
                 ))}
-                <UserPicker label="Or search for anyone" name="ownerId" onChange={(u) => set('ownerId')(u?.id ?? null)} />
-                {form.who === 'other' && (
-                  <Field id="confirmingTeam" label="They confirm for team" help="Defaults to the providing team.">
-                    <Combo id="confirmingTeam" value={form.confirmingTeam || form.providerTeam} options={teamOptions}
-                      placeholder="Team" onChange={set('confirmingTeam')} />
-                  </Field>
-                )}
+                <UserPicker label="Or search for anyone" name="ownerId" defaultValue={preset.ownerId && preset.ownerId !== board.me ? preset.ownerId : undefined} onChange={(u) => set('ownerId')(u?.id ?? null)} />
+                <Field id="confirmingTeam" label="They confirm for team" help="Defaults to the providing team.">
+                  <Combo id="confirmingTeam" value={form.confirmingTeam || form.providerTeam} options={teamOptions}
+                    placeholder="Team" onChange={set('confirmingTeam')} />
+                </Field>
               </Stack>
             )}
           </Stack>
@@ -316,7 +327,7 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
         <ModalFooter>
           <Button appearance="subtle" onClick={onClose}>Cancel</Button>
           <Button appearance="primary" isDisabled={saving} onClick={submit}>
-            {saving ? 'Saving…' : form.who === 'other' ? 'Create and ask to confirm' : 'Create and confirm'}
+            {saving ? 'Saving…' : form.who === 'other' ? 'Create and ask to confirm' : 'Create'}
           </Button>
         </ModalFooter>
       </Modal>

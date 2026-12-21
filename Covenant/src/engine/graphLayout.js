@@ -7,22 +7,25 @@
 //
 // How the layout works (a simplified "layered" graph drawing):
 //  1. Columns. A box's column is the length of the longest chain of arrows that ends at it, so
-//     arrows run left to right. Cycles are cut by capping that count.
+//     arrows run left to right. Boxes in a loop (A -> B -> C -> A) are first gathered into one framed
+//     group that takes a single column, so no arrow has to point backwards; a box nothing points at
+//     sits just left of the first box it feeds.
 //  2. Lanes. An arrow that skips columns gets an invisible "lane" slot in every column it crosses,
 //     so it travels between the boxes instead of underneath them.
-//  3. Order. Boxes and lanes in each column are reordered a few times by the average position of
-//     their neighbours, which removes most crossings.
+//  3. Order and spacing. Boxes and lanes in each column are reordered a few times by the average
+//     position of their neighbours, which removes most crossings. Each column is then stacked with
+//     equal gaps and centred on a common middle line.
 //  4. Ports. Every arrow gets its own entry and exit point on a box side, ordered by where it comes
 //     from or goes to, so arrows never overlap where they touch a box.
 //  5. Routing. Straight segments with small rounded corners, and a short horizontal stub at each end
 //     so arrowheads meet boxes square on. Arrows that point backwards (cycles) run along a channel
 //     under the drawing, through the gaps between columns.
 
-import { buildTeamMap, statusOf, teamsOf, teamSlug } from './teams.js';
+import { buildTeamMap, loopsOf, statusOf, teamsOf, teamSlug } from './teams.js';
 
 // Worst first: an arrow takes the colour of its most troubled commitment.
-export const SEVERITY = ['breached', 'at_risk', 'unknown', 'proposed', 'on_track', 'delivered'];
-export const worstStatus = (counts) => SEVERITY.find((s) => (counts?.[s] ?? 0) > 0) ?? 'unknown';
+export const SEVERITY = ['breached', 'at_risk', 'proposed', 'on_track', 'delivered'];
+export const worstStatus = (counts) => SEVERITY.find((s) => (counts?.[s] ?? 0) > 0) ?? 'on_track';
 
 export const GEOMETRY = Object.freeze({
   nodeW: 180, nodeH: 56, colGap: 120, rowGap: 30, laneGap: 10, pad: 24, strandGap: 8, maxStrands: 6, stub: 14, corner: 8,
@@ -35,19 +38,23 @@ const bySeverity = (a, b) => SEVERITY.indexOf(a.status) - SEVERITY.indexOf(b.sta
 const shorten = (s, n) => (s && s.length > n ? `${s.slice(0, n - 1)}…` : s ?? '');
 
 // Status mix of a set of promises, worst first, as [[status, count]]: drawn as the coloured
-// segments on a box's edges (left = promises it makes or delivers, right = promises it waits on).
+// segments on a box's edges. Arrows enter a box on the left and leave on the right, so the left
+// edge shows the promises it waits on and the right edge the promises it makes (or delivers).
 const mixOf = (statuses) => SEVERITY.map((st) => [st, statuses.filter((x) => x === st).length]).filter(([, n]) => n);
 const countsMix = (counts) => SEVERITY.map((st) => [st, counts?.[st] ?? 0]).filter(([, n]) => n);
 
-// Several promises on one arrow are drawn as a single line: coloured by the worst of them, bold if
-// any is high or critical, with the promises listed in its tooltip.
-function mergeStrands(id, list) {
+// The promises between two boxes become one arrow ("strand") per status, worst first: nothing is
+// absorbed into another colour. An arrow carrying several promises of the same status gets a count
+// (`count` > 1); it is bold if any of them is high or critical, and lists them in its tooltip.
+function strandsByStatus(id, list) {
   const sorted = [...list].sort(bySeverity);
-  const levels = sorted.map((c) => c.urgency?.level ?? 'none');
-  const top = sorted[0];
-  return [{ id, status: top.status, urgency: { level: hottest(levels), score: Math.max(...sorted.map((c) => c.urgency?.score ?? 0)) },
-    promises: sorted.map((c) => ({ id: c.id, status: c.status, statement: c.statement, deliverableIssueKey: c.deliverableIssueKey,
-      committedDate: c.committedDate, urgency: c.urgency ?? null, teams: c.teams })) }];
+  return SEVERITY.filter((st) => sorted.some((c) => c.status === st)).map((st) => {
+    const same = sorted.filter((c) => c.status === st);
+    return { id: `${id}:${st}`, status: st, count: same.length,
+      urgency: { level: hottest(same.map((c) => c.urgency?.level ?? 'none')), score: Math.max(...same.map((c) => c.urgency?.score ?? 0)) },
+      promises: same.map((c) => ({ id: c.id, status: c.status, statement: c.statement, deliverableIssueKey: c.deliverableIssueKey,
+        committedDate: c.committedDate, urgency: c.urgency ?? null, teams: c.teams })) };
+  });
 }
 
 // ---------- models ----------
@@ -67,11 +74,12 @@ export function graphModel(commitments) {
       id: t.key, name: t.name, kind: 'team',
       owes: t.owes.total, owesTroubled, owed: t.owed.total, owedTroubled: t.owed.at_risk + t.owed.breached,
       status: worstStatus(t.owes.total ? t.owes : t.owed),
-      leftMix: countsMix(t.owes), rightMix: countsMix(t.owed),
+      leftMix: countsMix(t.owed), rightMix: countsMix(t.owes),   // left: waits on; right: owes
       hot: (hotByTeam[t.key] ?? []).length, hotLevel: hottest(hotByTeam[t.key] ?? []),
       lines: [
         { text: shorten(t.name, 22), cls: 'name' },
-        { text: shorten(`owes ${t.owes.total}${owesTroubled ? ` (${owesTroubled} at risk)` : ''} · waits on ${t.owed.total}`, 32), cls: 'sub' },
+        // same order as the coloured edges: waits on (left) · owes (right)
+        { text: shorten(`waits on ${t.owed.total} · owes ${t.owes.total}${owesTroubled ? ` (${owesTroubled} at risk)` : ''}`, 34), cls: 'sub' },
       ],
     };
   });
@@ -81,7 +89,7 @@ export function graphModel(commitments) {
     total: e.counts.total, troubled: e.counts.at_risk + e.counts.breached, counts: e.counts,
     status: worstStatus(e.counts), nextDue: e.nextDue, mostUrgent: e.mostUrgent,
     hotLevel: hottest(e.commitments.map((c) => c.urgency?.level ?? 'none')),
-    strands: mergeStrands(e.key, e.commitments),
+    strands: strandsByStatus(e.key, e.commitments),   // buildTeamMap already gives each its status
   }));
   return { nodes, edges };
 }
@@ -119,8 +127,8 @@ export function taskModel(commitments, tasks, today) {
     const team = teamOfTask(k, t, commitments, knownTeams);
     return {
       id: k, name: k, kind: 'task', w: 200, h: 62, status, team, summary: t.summary, dueDate: t.dueDate,
-      leftMix: mixOf(own.map(statusOf)),
-      rightMix: mixOf(commitments.filter((c) => (c.dependentIssueKeys ?? []).includes(k)).map(statusOf)),
+      leftMix: mixOf(commitments.filter((c) => (c.dependentIssueKeys ?? []).includes(k)).map(statusOf)),   // waits on
+      rightMix: mixOf(own.map(statusOf)),                                                                // delivers
       hot: levels.filter((l) => HOT.includes(l)).length, hotLevel: hottest(levels),
       lines: [
         { text: shorten(`${k}${team ? ` · ${team}` : ''}`, 26), cls: 'name' },
@@ -151,8 +159,8 @@ export function taskModel(commitments, tasks, today) {
   return {
     nodes,
     edges: [...edges.values()].map((e) => {
-      const strands = e.strands.length ? mergeStrands(e.id, e.strands)
-        : [{ id: e.id, status: late[e.to] ? 'late' : 'link', urgency: null }];
+      const strands = e.strands.length ? strandsByStatus(e.id, e.strands)
+        : [{ id: e.id, status: late[e.to] ? 'late' : 'link', count: 0, urgency: null }];
       return { ...e, strands, total: e.strands.length, status: strands[0].status,
         troubled: e.strands.filter((x) => x.status === 'at_risk' || x.status === 'breached').length,
         hotLevel: hottest(e.strands.map((x) => x.urgency?.level ?? 'none')) };
@@ -162,16 +170,47 @@ export function taskModel(commitments, tasks, today) {
 
 // ---------- layout ----------
 
-// Longest-path layering, capped so that cycles terminate.
+// The edges that close a cycle (A -> B -> ... -> A), found by a depth-first search that starts from
+// the nodes nothing points at. Laying out without them keeps every column assignment finite; they
+// are drawn afterwards as backward arrows. (Without this, a single cycle pushed boxes into far-away
+// columns and made the map thousands of pixels wide.)
+function cycleEdges(nodes, edges) {
+  const out = {};
+  for (const e of edges) (out[e.from] ??= []).push(e);
+  const hasIncoming = new Set(edges.map((e) => e.to));
+  const order = [...nodes.filter((n) => !hasIncoming.has(n.id)), ...nodes.filter((n) => hasIncoming.has(n.id))];
+  const state = {};   // undefined = unseen, 1 = on the current path, 2 = finished
+  const closing = new Set();
+  const visit = (id) => {
+    state[id] = 1;
+    for (const e of out[id] ?? []) {
+      if (state[e.to] === 1) closing.add(e);          // points back into the current path: closes a cycle
+      else if (!state[e.to]) visit(e.to);
+    }
+    state[id] = 2;
+  };
+  for (const n of order) if (!state[n.id]) visit(n.id);
+  return closing;
+}
+
+// Column of each node: longest path from a source, over the edges that close no cycle. Then nodes
+// that nothing points at move right, next to the first node they feed, so their arrows stay short.
 function layers(nodes, edges) {
+  const closing = cycleEdges(nodes, edges);
+  const dag = edges.filter((e) => !closing.has(e));
   const layer = Object.fromEntries(nodes.map((n) => [n.id, 0]));
   for (let i = 0; i < nodes.length; i += 1) {
     let changed = false;
-    for (const e of edges) {
-      const want = layer[e.from] + 1;
-      if (want > layer[e.to] && want < nodes.length) { layer[e.to] = want; changed = true; }
+    for (const e of dag) {
+      if (layer[e.from] + 1 > layer[e.to]) { layer[e.to] = layer[e.from] + 1; changed = true; }
     }
     if (!changed) break;
+  }
+  const hasIncoming = new Set(dag.map((e) => e.to));
+  for (const n of nodes) {
+    if (hasIncoming.has(n.id)) continue;
+    const next = dag.filter((e) => e.from === n.id).map((e) => layer[e.to]);
+    if (next.length) layer[n.id] = Math.max(0, Math.min(...next) - 1);
   }
   return layer;
 }
@@ -194,38 +233,71 @@ export function roundedPath(points, r) {
 }
 const round = (v) => Math.round(v * 10) / 10;
 
+// Inside a loop frame: padding, title band, vertical gap between members, side channel width.
+// The title band is tall enough that the arrow closing the loop crosses below the title text.
+const LOOP = { pad: 12, title: 46, gap: 36, gutter: 12, step: 6 };
+
 // Positions every node and routes every strand. Nodes may carry their own w/h.
+//
+// Loops (promises that go round in a circle, A -> B -> C -> A) are laid out as one unit: a framed
+// group whose members are stacked top to bottom in loop order. Arrows from one member to the next
+// are short vertical arrows; every other arrow inside the loop (the one that closes it, for example)
+// leaves the right side of its box, runs up or down a channel inside the frame, crosses in the gap
+// just above its target and enters the target's left side. The groups are returned in `groups`, and
+// every member node carries `loop` (its group id).
 export function layoutGraph({ nodes, edges }, opts = {}) {
   const g = { ...GEOMETRY, ...opts };
-  if (!nodes.length) return { nodes: [], edges: [], width: 0, height: 0 };
+  if (!nodes.length) return { nodes: [], edges: [], groups: [], width: 0, height: 0 };
   const ids = new Set(nodes.map((n) => n.id));
   const all = edges.filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to);
-  const layer = layers(nodes, all);
   const strandsOf = (e) => (e.strands?.length ? e.strands : [{ id: e.id, status: e.status }]).slice(0, g.maxStrands);
-  const forward = all.filter((e) => layer[e.to] > layer[e.from]);
-  const back = all.filter((e) => layer[e.to] <= layer[e.from]);
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
 
-  // 1-2. columns of boxes, plus lane slots for arrows that skip columns
-  const cols = [];
+  // 0. loops become single units ("rep" maps a node to its unit: itself, or its loop)
+  const loops = loopsOf([...ids], all).map((members, i) => ({ id: `loop:${i}`, members }));
+  const rep = Object.fromEntries([...ids].map((id) => [id, id]));
+  for (const lp of loops) for (const m of lp.members) rep[m] = lp.id;
+  const inner = all.filter((e) => rep[e.from] === rep[e.to]);
+  const outer = all.filter((e) => rep[e.from] !== rep[e.to]);
+  const units = [...nodes.filter((n) => rep[n.id] === n.id).map((n) => ({ id: n.id, name: n.name })),
+    ...loops.map((lp) => ({ id: lp.id, name: byId[lp.members[0]].name }))];
+  const layer = layers(units, outer.map((e) => ({ id: e.id, from: rep[e.from], to: rep[e.to] })));
+  const forward = outer.filter((e) => layer[rep[e.to]] > layer[rep[e.from]]);
+  const back = outer.filter((e) => layer[rep[e.to]] <= layer[rep[e.from]]);   // normally none: loops are grouped
+
+  // 1. items: boxes, loop frames, and lane slots for arrows that skip columns
   const item = {};
-  for (const n of [...nodes].sort((a, b) => a.name.localeCompare(b.name))) {
-    const it = { ...n, layer: layer[n.id], virtual: false, w: n.w ?? g.nodeW, h: n.h ?? g.nodeH };
-    item[n.id] = it; (cols[it.layer] ??= []).push(it);
+  for (const n of nodes) item[n.id] = { ...n, virtual: false, w: n.w ?? g.nodeW, h: n.h ?? g.nodeH };
+  for (const lp of loops) {
+    const at = Object.fromEntries(lp.members.map((m, i) => [m, i]));
+    const mine = inner.filter((e) => at[e.from] !== undefined);
+    lp.down = mine.filter((e) => at[e.to] === at[e.from] + 1);        // to the next member: straight down
+    lp.side = mine.filter((e) => at[e.to] !== at[e.from] + 1);        // anything else: through the side channels
+    const channels = lp.side.reduce((s, e) => s + strandsOf(e).length, 0);
+    lp.gutter = LOOP.gutter + channels * LOOP.step;
+    lp.mw = Math.max(...lp.members.map((m) => item[m].w));
+    item[lp.id] = { id: lp.id, name: byId[lp.members[0]].name, virtual: false, isLoop: true,
+      w: lp.mw + 2 * (lp.gutter + LOOP.pad),
+      h: LOOP.title + LOOP.pad + lp.members.reduce((s, m) => s + item[m].h, 0) + (lp.members.length - 1) * LOOP.gap };
+  }
+  const cols = [];
+  for (const u of [...units].sort((a, b) => a.name.localeCompare(b.name))) {
+    const it = item[u.id]; it.layer = layer[u.id]; (cols[it.layer] ??= []).push(it);
   }
   const chain = {};
   for (const e of forward) {
-    const ch = [e.from];
-    for (let l = layer[e.from] + 1; l < layer[e.to]; l += 1) {
+    const ch = [rep[e.from]];
+    for (let l = layer[rep[e.from]] + 1; l < layer[rep[e.to]]; l += 1) {
       const id = `lane:${e.id}:${l}`;
       const it = { id, layer: l, virtual: true, w: 0, h: Math.max(1, strandsOf(e).length) * g.strandGap };
       item[id] = it; (cols[l] ??= []).push(it); ch.push(id);
     }
-    ch.push(e.to);
+    ch.push(rep[e.to]);
     chain[e.id] = ch;
   }
   for (let l = 0; l < cols.length; l += 1) cols[l] ??= [];
 
-  // 3. reduce crossings: alternate sweeps by average neighbour position
+  // 2. reduce crossings: alternate sweeps by average neighbour position
   const preds = {}; const succs = {};
   for (const ch of Object.values(chain)) {
     for (let i = 0; i < ch.length - 1; i += 1) { (succs[ch[i]] ??= []).push(ch[i + 1]); (preds[ch[i + 1]] ??= []).push(ch[i]); }
@@ -247,13 +319,16 @@ export function layoutGraph({ nodes, edges }, opts = {}) {
     }
   }
 
-  // coordinates: columns side by side, each column stacked and centred vertically
+  // 3. coordinates: columns side by side, evenly spaced; inside a column the boxes, loop frames and
+  // lane slots are stacked with equal gaps, and every column is centred on the same middle line.
   const colW = cols.map((c) => Math.max(g.nodeW, ...c.filter((it) => !it.virtual).map((it) => it.w)));
   const colX = []; let x = g.pad;
   for (let l = 0; l < cols.length; l += 1) { colX[l] = x; x += colW[l] + g.colGap; }
   const gapOf = (it) => (it.virtual ? g.laneGap : g.rowGap);
+  const colHeight = cols.map((c) => c.reduce((h, it, i) => h + it.h + (i ? gapOf(it) : 0), 0));
+  const tallest = Math.max(...colHeight);
   cols.forEach((c, l) => {
-    let y = 0;
+    let y = g.pad + (tallest - colHeight[l]) / 2;
     c.forEach((it, i) => {
       if (i) y += gapOf(it);
       it.y = y;
@@ -262,116 +337,133 @@ export function layoutGraph({ nodes, edges }, opts = {}) {
       y += it.h;
     });
   });
-
-  // Straighten: move each box (and lane) toward the average height of what it connects to, keeping
-  // the order and spacing within its column. Each column is solved exactly with isotonic regression
-  // ("pool adjacent violators"): minimise the squared distance to the wished-for heights while
-  // keeping every item below the one above it.
-  const centre = (id) => item[id].y + item[id].h / 2;
-  const place = (c, wish) => {
-    const offset = []; let acc = 0;
-    c.forEach((it, i) => { if (i) acc += c[i - 1].h + gapOf(it); offset[i] = acc; });
-    const blocks = [];   // each block: { sum, n } of target values that must share one z
-    c.forEach((it, i) => {
-      blocks.push({ sum: wish[i] - offset[i], n: 1 });
-      while (blocks.length > 1 && blocks[blocks.length - 2].sum / blocks[blocks.length - 2].n > blocks[blocks.length - 1].sum / blocks[blocks.length - 1].n) {
-        const b = blocks.pop(); blocks[blocks.length - 1].sum += b.sum; blocks[blocks.length - 1].n += b.n;
-      }
-    });
-    let i = 0;
-    for (const b of blocks) for (let k = 0; k < b.n; k += 1, i += 1) c[i].y = b.sum / b.n + offset[i];
-  };
-  for (let sweep = 0; sweep < 10; sweep += 1) {
-    const down = sweep % 2 === 0;
-    const order = cols.map((_, i) => (down ? i : cols.length - 1 - i));
-    for (const ci of order) {
-      const c = cols[ci];
-      if (!c.length) continue;
-      const nb = down ? preds : succs;
-      const wish = c.map((it) => {
-        const list = [...(nb[it.id] ?? []), ...(sweep > 3 ? ((down ? succs : preds)[it.id] ?? []) : [])];
-        return list.length ? list.reduce((s, id) => s + centre(id), 0) / list.length - it.h / 2 : it.y;
-      });
-      place(c, wish);
+  // members inside their loop frame, top to bottom in loop order
+  for (const lp of loops) {
+    const frame = item[lp.id];
+    lp.left = frame.x + LOOP.pad + lp.gutter;                    // left edge of the member column
+    let y = frame.y + LOOP.title;
+    for (const m of lp.members) {
+      const it = item[m];
+      it.x = lp.left + (lp.mw - it.w) / 2; it.y = y; it.layer = frame.layer;
+      y += it.h + LOOP.gap;
     }
   }
-  const top = Math.min(...cols.flat().map((it) => it.y));
-  for (const it of cols.flat()) it.y += g.pad - top;
-  const tallest = Math.max(...cols.flat().map((it) => it.y + it.h)) - g.pad;
+  const centre = (id) => item[id].y + item[id].h / 2;
 
   // 4. ports: each strand gets its own slot on the box side, ordered by the far end's height
+  // (arrows inside a loop: leaving at the bottom of the right side, arriving at the top of the left).
+  // A side with n arrows is cut into n equal slices; each arrow attaches at the middle of its slice,
+  // and the slice is painted in the arrow's colour, so edge colours line up with the arrows.
   const outPorts = {}; const inPorts = {};
-  const strandRefs = [];
-  for (const e of forward) {
-    const ch = chain[e.id];
-    strandsOf(e).forEach((s, si) => {
-      const ref = { e, s, si, n: strandsOf(e).length };
-      strandRefs.push(ref);
-      (outPorts[e.from] ??= []).push({ ref, toward: item[ch[1]].y + si });
-      (inPorts[e.to] ??= []).push({ ref, toward: item[ch[ch.length - 2]].y + si });
-    });
-  }
-  const assign = (ports, side) => {
+  const refsOf = (list, outToward, inToward) => list.flatMap((e) => strandsOf(e).map((s, si) => {
+    const ref = { e, s, si, n: strandsOf(e).length };
+    (outPorts[e.from] ??= []).push({ ref, toward: outToward(e) + si });
+    (inPorts[e.to] ??= []).push({ ref, toward: inToward(e) + si });
+    return ref;
+  }));
+  const strandRefs = refsOf(forward, (e) => centre(chain[e.id][1]), (e) => centre(chain[e.id][chain[e.id].length - 2]));
+  const sideRefs = refsOf(loops.flatMap((lp) => lp.side), () => 1e9, () => -1e9);
+  const backRefs = refsOf(back, () => 2e9, () => 2e9);
+  const segs = {};   // node id -> { left: [...], right: [...] } of { status, y0, y1 }
+  const assign = (ports, side, edgeSide) => {
     for (const [id, list] of Object.entries(ports)) {
       const box = item[id];
+      const slice = box.h / list.length;
+      const out = ((segs[id] ??= { left: [], right: [] })[edgeSide] = []);
       list.sort((a, b) => a.toward - b.toward).forEach((p, i) => {
-        p.ref[side] = box.y + (box.h * (i + 1)) / (list.length + 1);
+        p.ref[side] = box.y + slice * (i + 0.5);
+        out.push({ status: p.ref.s.status, y0: round(box.y + slice * i), y1: round(box.y + slice * (i + 1)) });
       });
     }
   };
-  assign(outPorts, 'outY'); assign(inPorts, 'inY');
+  assign(outPorts, 'outY', 'right'); assign(inPorts, 'inY', 'left');
 
   // 5. routes
   const routed = new Map();
+  const put = (e, si, strand) => {
+    strand.points = strand.points.map(([px, py]) => [round(px), round(py)]);
+    strand.path = roundedPath(strand.points, g.corner);
+    if (!routed.has(e.id)) routed.set(e.id, { e, strands: [] });
+    routed.get(e.id).strands[si] = strand;
+  };
+  // between columns: a short stub out of the box (or out of its loop frame), lanes, a stub in
+  const exitX = (id) => (rep[id] !== id ? item[rep[id]].x + item[rep[id]].w + g.stub / 2 : item[id].x + item[id].w + g.stub);
+  const entryX = (id) => (rep[id] !== id ? item[rep[id]].x - g.stub / 2 : item[id].x - g.stub);
   for (const ref of strandRefs) {
     const { e, si, n } = ref;
-    const ch = chain[e.id];
     const a = item[e.from]; const b = item[e.to];
-    const pts = [[a.x + a.w, ref.outY], [a.x + a.w + g.stub, ref.outY]];
-    for (const id of ch.slice(1, -1)) {
+    const pts = [[a.x + a.w, ref.outY], [exitX(e.from), ref.outY]];
+    for (const id of chain[e.id].slice(1, -1)) {
       const lane = item[id];
       const y = lane.y + g.strandGap * (si + 0.5) - (n * g.strandGap - lane.h) / 2;
       pts.push([lane.xl, y], [lane.xr, y]);
     }
-    pts.push([b.x - g.stub, ref.inY], [b.x, ref.inY]);
-    const strand = { ...ref.s, points: pts.map(([px, py]) => [round(px), round(py)]) };
-    strand.path = roundedPath(strand.points, g.corner);
-    if (!routed.has(e.id)) routed.set(e.id, { e, strands: [] });
-    routed.get(e.id).strands[si] = strand;
+    pts.push([entryX(e.to), ref.inY], [b.x, ref.inY]);
+    put(e, si, { ...ref.s, points: pts });
   }
-
-  // backward arrows: out of the right side, down the gap, along a channel below, up the gap before the target
+  // inside loops
+  for (const lp of loops) {
+    for (const e of lp.down) {
+      const a = item[e.from]; const b = item[e.to]; const list = strandsOf(e);
+      list.forEach((s, si) => {
+        const px = a.x + a.w / 2 + (si - (list.length - 1) / 2) * g.strandGap * 1.5;
+        put(e, si, { ...s, loop: lp.id, points: [[px, a.y + a.h], [px, b.y]] });
+      });
+    }
+    let k = 0;
+    for (const ref of sideRefs.filter((r) => lp.side.includes(r.e))) {
+      const a = item[ref.e.from]; const b = item[ref.e.to];
+      const gxR = lp.left + lp.mw + 7 + k * LOOP.step;
+      const gxL = lp.left - 7 - k * LOOP.step;
+      const gapY = b.y - 10 - k * 3;
+      put(ref.e, ref.si, { ...ref.s, loop: lp.id,
+        points: [[a.x + a.w, ref.outY], [gxR, ref.outY], [gxR, gapY], [gxL, gapY], [gxL, ref.inY], [b.x, ref.inY]] });
+      k += 1;
+    }
+  }
+  // (safety net) backward arrows between units: along a channel under the drawing
   let channel = g.pad + tallest + 18;
   back.forEach((e, bi) => {
     const a = item[e.from]; const b = item[e.to];
-    const strands = strandsOf(e).map((s, si) => {
-      const y = channel + si * g.strandGap;
-      const sy = a.y + a.h - 8 - si * 4; const ty = b.y + b.h - 8 - si * 4;
-      const gx1 = a.xr + g.colGap * 0.25 + bi * 6 + si * 3;
-      const gx2 = b.xl - g.colGap * 0.25 - bi * 6 - si * 3;
-      const points = [[a.x + a.w, sy], [gx1, sy], [gx1, y], [gx2, y], [gx2, ty], [b.x, ty]].map(([px, py]) => [round(px), round(py)]);
-      return { ...s, points, path: roundedPath(points, g.corner), back: true };
+    backRefs.filter((r) => r.e === e).forEach((ref) => {
+      const y = channel + ref.si * g.strandGap;
+      const gx1 = a.x + a.w + g.colGap * 0.25 + bi * 6 + ref.si * 3;
+      const gx2 = b.x - g.colGap * 0.25 - bi * 6 - ref.si * 3;
+      put(e, ref.si, { ...ref.s, back: true, points: [[a.x + a.w, ref.outY], [gx1, ref.outY], [gx1, y], [gx2, y], [gx2, ref.inY], [b.x, ref.inY]] });
     });
-    channel += strands.length * g.strandGap + 6;
-    routed.set(e.id, { e, strands });
+    channel += strandsOf(e).length * g.strandGap + 6;
   });
 
-  // label: on the longest segment of the first strand
-  const laidEdges = all.filter((e) => routed.has(e.id)).map((e) => {
-    const { strands } = routed.get(e.id);
-    const pts = strands[0].points;
+  // count label: on the middle of the longest segment of each strand (drawn only when count > 1)
+  const labelAt = (pts) => {
     let best = 0; let at = [pts[0][0], pts[0][1]];
     for (let i = 1; i < pts.length; i += 1) {
       const len = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
       if (len > best) { best = len; at = [(pts[i][0] + pts[i - 1][0]) / 2, (pts[i][1] + pts[i - 1][1]) / 2]; }
     }
+    return { labelX: round(at[0]), labelY: round(at[1]) };
+  };
+  const laidEdges = all.filter((e) => routed.has(e.id)).map((e) => {
+    const strands = routed.get(e.id).strands.filter(Boolean).map((st) => ({ ...st, ...labelAt(st.points) }));
     const extra = (e.strands?.length ?? 1) - strands.length;
-    return { ...e, strands, extra: Math.max(0, extra), path: strands[0].path, labelX: round(at[0]), labelY: round(at[1] - 9),
-      back: Boolean(strands[0].back) };
+    const loop = rep[e.from] === rep[e.to] && rep[e.from] !== e.from ? rep[e.from] : null;
+    return { ...e, strands, extra: Math.max(0, extra), path: strands[0].path, back: Boolean(strands[0].back), loop };
   });
 
+  const groups = loops.map((lp) => {
+    const f = item[lp.id];
+    const names = lp.members.map((m) => byId[m].name);
+    return { id: lp.id, members: lp.members, names, title: [...names, names[0]].join(' → '),
+      x: round(f.x), y: round(f.y), w: f.w, h: round(f.h) };
+  });
   const width = x - g.colGap + g.pad;
   const height = Math.max(channel, g.pad + tallest) + g.pad;
-  return { nodes: nodes.map((n) => { const it = item[n.id]; return { ...n, x: round(it.x), y: round(it.y), w: it.w, h: it.h, layer: it.layer }; }),
-    edges: laidEdges, width: round(width), height: round(height) };
+  return {
+    nodes: nodes.map((n) => {
+      const it = item[n.id];
+      return { ...n, x: round(it.x), y: round(it.y), w: it.w, h: it.h, layer: it.layer,
+        loop: rep[n.id] !== n.id ? rep[n.id] : null, leftSegs: segs[n.id]?.left ?? [], rightSegs: segs[n.id]?.right ?? [] };
+    }),
+    edges: laidEdges, groups, width: round(width), height: round(height),
+  };
 }
