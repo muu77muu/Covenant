@@ -1,27 +1,35 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Button, Checkbox, DatePicker, DynamicTable, Heading, HelperMessage, Inline, Label, Lozenge, Modal, ModalBody,
-  ModalFooter, ModalHeader, ModalTitle, ModalTransition, SectionMessage, Select, Spinner, Stack, Text, TextArea,
-  UserPicker,
+  Button, DatePicker, DynamicTable, Heading, HelperMessage, Inline, Label, Lozenge, Modal, ModalBody,
+  ModalFooter, ModalHeader, ModalTitle, ModalTransition, RadioGroup, SectionMessage, Select, Spinner, Stack, Text,
+  TextArea, UserPicker,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { planCommitment } from '../../engine/planning.js';
+import { teamOfTask } from '../../engine/graphLayout.js';
+import { teamKey, teamsOf } from '../../engine/teams.js';
 
-// "New commitment" form.
-//  - Issues and teams are picked from suggestions (open issues in scope, teams already on the map or
-//    in Jira's Team field), and any other value can still be typed.
-//  - Once a deliverable is picked, the form loads every task involved from Jira and shows their
-//    deadlines, a suggested committed date and what each date would make late (engine/planning.js).
-//  - Without "Confirm now", the person picks who in the space should confirm it; Covenant @mentions
-//    them on the issue. Saved through createCommitment (src/resolvers/board.js).
+// "New commitment" form, in four steps:
+//  1. What is delivered: the deliverable issue and the issues waiting on it (suggested, or typed).
+//  2. Between which teams: suggested team names (or typed); picking a team lists that team's tasks.
+//  3. When: Covenant reads every involved task's deadline from Jira and suggests a committed date
+//     (engine/planning.js), and the person sets how critical the promise is.
+//  4. Who confirms it: the creator, or someone else (suggested from the teams involved), whom
+//     Covenant @mentions on the issue. Saved through createCommitment (src/resolvers/board.js).
 
+// What criticality means, shown in the form so people choose it consistently.
 const CRITICALITY = [
-  { label: 'Low', value: 'low' }, { label: 'Normal', value: 'normal' },
-  { label: 'High: escalated to the PM if breached', value: 'high' },
-  { label: 'Critical: escalated if breached, weighs most in urgency', value: 'critical' },
+  { value: 'low', label: 'Low', help: 'Nice to have. Slipping it barely affects the waiting team. Counts least toward urgency; a breach is not escalated.' },
+  { value: 'normal', label: 'Normal', help: 'The default for an ordinary promise between teams. Reminders and at-risk escalations apply; a breach is not escalated.' },
+  { value: 'high', label: 'High', help: 'The waiting team cannot meet its own commitments without it. Counts more toward urgency; a breach is escalated to the escalation contact.' },
+  { value: 'critical', label: 'Critical', help: 'A customer, launch or compliance date depends on it. Counts most toward urgency; a breach is escalated immediately.' },
+];
+const WHO = [
+  { name: 'who', value: 'other', label: 'Someone else is accountable: ask them to confirm it' },
+  { name: 'who', value: 'me', label: 'I am accountable for it: confirm it now' },
+  { name: 'who', value: 'admin', label: "I am a project admin confirming it on the owner's behalf" },
 ];
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
-const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 const Field = ({ id, label, required, help, children }) => (
   <Stack space="space.050">
@@ -53,16 +61,34 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
   const [form, setForm] = useState({
     statement: '', deliverableIssueKey: '', dependentIssueKeys: [], committedDate: '', criticality: 'normal',
     providerTeam: preset.providerTeam ?? '', recipientTeam: preset.recipientTeam ?? '',
-    ownerId: board.me, confirmingTeam: '', confirmNow: false,
+    who: 'other', ownerId: null, confirmingTeam: '',
   });
-  const [options, setOptions] = useState(null);   // getCreateOptions
+  const [options, setOptions] = useState(null);   // getCreateOptions: issues, jiraTeams, people, owners
   const [ctx, setCtx] = useState(null);           // planCommitment: graph, issues, people
   const [loadingPlan, setLoadingPlan] = useState(false);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
 
-  useEffect(() => { invoke('getCreateOptions').then((r) => setOptions(r?.error ? { issues: [], jiraTeams: [], people: [] } : r)); }, []);
+  useEffect(() => {
+    invoke('getCreateOptions').then((r) => setOptions(r?.error ? { issues: [], jiraTeams: [], people: [], owners: {} } : r));
+  }, []);
+
+  // ---------- teams and tasks known to the form ----------
+  const allIssues = useMemo(() => {
+    const m = new Map((options?.issues ?? []).map((i) => [i.key, i]));
+    for (const [k, i] of Object.entries(ctx?.issues ?? {})) if (!m.has(k)) m.set(k, i);
+    return [...m.values()];
+  }, [options, ctx]);
+  const teamNames = useMemo(() => {
+    const names = new Set();
+    for (const c of board.commitments) { const t = teamsOf(c); [t.provider, t.recipient].forEach((x) => x.known && names.add(x.name)); }
+    for (const t of options?.jiraTeams ?? []) names.add(t);
+    for (const t of Object.values(ctx?.graph ?? {})) if (t.team) names.add(t.team);
+    return [...names].sort();
+  }, [board.commitments, options, ctx]);
+  const teamOf = (i) => teamOfTask(i.key, i, board.commitments, teamNames);
+  const tasksOf = (team) => (team ? allIssues.filter((i) => teamKey(teamOf(i)) === teamKey(team)) : []);
 
   // Load the tasks around the deliverable whenever it or the waiting issues change.
   useEffect(() => {
@@ -78,11 +104,12 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
       setCtx(r);
       // Prefill from Jira, never overwriting what the person chose.
       const root = r.graph[key];
+      const teamFor = (k) => (r.issues[k] ? teamOfTask(k, r.issues[k], board.commitments, teamNames) : r.graph[k]?.team);
       setForm((f) => {
         const waiting = f.dependentIssueKeys.length ? f.dependentIssueKeys : (root?.blocks ?? []).slice(0, 10);
-        const waitingTeam = waiting.map((k) => r.graph[k]?.team).find(Boolean);
         return { ...f, dependentIssueKeys: waiting,
-          providerTeam: f.providerTeam || root?.team || '', recipientTeam: f.recipientTeam || waitingTeam || '',
+          providerTeam: f.providerTeam || teamFor(key) || '',
+          recipientTeam: f.recipientTeam || waiting.map(teamFor).find(Boolean) || '',
           statement: f.statement || (r.issues[key] ? `Deliver "${r.issues[key].summary}"` : '') };
       });
     });
@@ -94,29 +121,60 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
   [ctx, form.deliverableIssueKey, form.dependentIssueKeys.join(','), form.committedDate]);
 
   // ---------- suggestions ----------
-  const issueOptions = useMemo(() => {
-    const list = [...(options?.issues ?? [])];
-    for (const [k, i] of Object.entries(ctx?.issues ?? {})) if (!list.some((x) => x.key === k)) list.push(i);
-    return list.map((i) => ({ value: i.key, label: issueLabel(i) }));
-  }, [options, ctx]);
-  const teamOptions = useMemo(() => {
-    const src = new Map();
-    const add = (name, why) => { if (name && !src.has(name)) src.set(name, why); };
-    for (const t of Object.values(ctx?.graph ?? {})) add(t.team, 'Jira Team field on a related task');
-    for (const c of board.commitments) { add(c.providerTeam, 'on the map'); add(c.recipientTeam, 'on the map');
-      add(c.jiraProviderTeam?.name, 'Jira Team field'); add(c.jiraRecipientTeam?.name, 'Jira Team field'); }
-    for (const t of options?.jiraTeams ?? []) add(t, 'Jira Team field');
-    return [...src].map(([name, why]) => ({ value: name, label: `${name} (${why})` }));
-  }, [ctx, options, board.commitments]);
-  const people = (ctx?.people?.length ? ctx.people : options?.people) ?? [];
+  const issueOptions = allIssues.map((i) => ({ value: i.key, label: issueLabel(i) }));
+  const teamOptions = teamNames.map((t) => ({ value: t, label: t }));
 
+  // People to ask, grouped by the teams involved; never the creator (they pick "I am accountable").
+  const peopleGroups = useMemo(() => {
+    const seen = new Set([board.me]);
+    const take = (list) => list.filter((p) => p.accountId && !seen.has(p.accountId) && seen.add(p.accountId));
+    const owners = options?.owners ?? {};
+    const forTeam = (team) => {
+      if (!team) return [];
+      const fromTasks = tasksOf(team).filter((i) => i.assignee).map((i) => ({ ...i.assignee, why: `assignee of ${i.key}` }));
+      const fromPromises = board.commitments.filter((c) => c.ownerId && teamKey(teamsOf(c).provider.name) === teamKey(team))
+        .map((c) => ({ accountId: c.ownerId, displayName: owners[c.ownerId], why: `owns a ${team} promise` }))
+        .filter((p) => p.displayName);
+      return take([...fromTasks, ...fromPromises]);
+    };
+    const groups = [
+      { title: form.providerTeam ? `${form.providerTeam} (providing team)` : null, people: forTeam(form.providerTeam) },
+      { title: form.recipientTeam ? `${form.recipientTeam} (waiting team)` : null, people: forTeam(form.recipientTeam) },
+      { title: 'Others in the space', people: take((ctx?.people?.length ? ctx.people : options?.people) ?? []) },
+    ];
+    return groups.filter((g) => g.title && g.people.length);
+  }, [options, ctx, form.providerTeam, form.recipientTeam, allIssues]);
+
+  const confirmNow = form.who !== 'other';
+  const ownerId = form.who === 'me' ? board.me : form.ownerId;
   const submit = async () => {
+    if (!ownerId) { setError(form.who === 'admin' ? 'Choose the owner you are confirming for.' : 'Choose who should confirm this promise.'); return; }
     setSaving(true); setError(null);
     try {
-      const r = await invoke('createCommitment', { ...form, committedDate: form.committedDate || plan?.suggested || '' });
+      const r = await invoke('createCommitment', { ...form, ownerId, confirmNow,
+        committedDate: form.committedDate || plan?.suggested || '' });
       if (r?.error) setError(r.error); else onCreated(r);
     } catch (e) { setError(String(e)); }
     setSaving(false);
+  };
+
+  // ---------- pieces ----------
+  const TeamTasks = ({ team, role, actionLabel, onPick, chosen }) => {
+    const list = tasksOf(team).slice(0, 8);
+    if (!team) return null;
+    return (
+      <Stack space="space.050">
+        <Text size="small" weight="semibold">{`Tasks of ${team} (${role})`}</Text>
+        {list.length === 0
+          ? <Text size="small">No open tasks found for this team (by Jira Team field, a team label, or earlier promises).</Text>
+          : list.map((i) => (
+            <Inline key={i.key} space="space.100" alignBlock="center">
+              <Button spacing="compact" isSelected={chosen(i.key)} onClick={() => onPick(i.key)}>{chosen(i.key) ? 'Selected' : actionLabel}</Button>
+              <Text size="small">{issueLabel(i)}</Text>
+            </Inline>
+          ))}
+      </Stack>
+    );
   };
 
   const timeline = plan && ctx ? [
@@ -138,6 +196,7 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
           : r.dueDate ? <Lozenge appearance="success">on time</Lozenge> : <Lozenge>no due date</Lozenge> },
     ] };
   });
+  const crit = CRITICALITY.find((o) => o.value === form.criticality);
 
   return (
     <ModalTransition>
@@ -145,7 +204,7 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
         <ModalHeader><ModalTitle>New commitment</ModalTitle></ModalHeader>
         <ModalBody>
           <Stack space="space.200">
-            <Text>Record a promise one team made to another. Pick the deliverable first: Covenant reads its deadlines and the tasks waiting on it from Jira, and suggests a date that keeps them on time.</Text>
+            <Text>Record a promise one team made to another. Covenant reads the deadlines of every task involved from Jira and suggests a date that keeps them on time.</Text>
             {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
             {!options && <Spinner size="small" label="Loading suggestions" />}
 
@@ -166,16 +225,27 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
             </Field>
 
             <Heading as="h4">2. Between which teams</Heading>
-            <Inline space="space.200" shouldWrap>
-              <Field id="providerTeam" label="Providing team" help="Suggested from Jira's Team field and the map; type a new one if needed.">
-                <Combo id="providerTeam" value={form.providerTeam} options={teamOptions} placeholder="Who delivers" onChange={set('providerTeam')} />
-              </Field>
-              <Field id="recipientTeam" label="Waiting team" help="Can be an outside party, for example a vendor or a customer.">
-                <Combo id="recipientTeam" value={form.recipientTeam} options={teamOptions} placeholder="Who is waiting" onChange={set('recipientTeam')} />
-              </Field>
+            <Inline space="space.300" shouldWrap alignBlock="start">
+              <Stack space="space.100">
+                <Field id="providerTeam" label="Providing team" help="Type a new name if it is not listed.">
+                  <Combo id="providerTeam" value={form.providerTeam} options={teamOptions} placeholder="Who delivers" onChange={set('providerTeam')} />
+                </Field>
+                <TeamTasks team={form.providerTeam} role="providing team" actionLabel="Use as deliverable"
+                  chosen={(k) => form.deliverableIssueKey === k}
+                  onPick={(k) => setForm((f) => ({ ...f, deliverableIssueKey: k, dependentIssueKeys: [], committedDate: '' }))} />
+              </Stack>
+              <Stack space="space.100">
+                <Field id="recipientTeam" label="Waiting team" help="Can be an outside party, such as a vendor or a customer.">
+                  <Combo id="recipientTeam" value={form.recipientTeam} options={teamOptions} placeholder="Who is waiting" onChange={set('recipientTeam')} />
+                </Field>
+                <TeamTasks team={form.recipientTeam} role="waiting team" actionLabel="Add as waiting issue"
+                  chosen={(k) => form.dependentIssueKeys.includes(k)}
+                  onPick={(k) => set('dependentIssueKeys')(form.dependentIssueKeys.includes(k)
+                    ? form.dependentIssueKeys.filter((x) => x !== k) : [...form.dependentIssueKeys, k].slice(0, 10))} />
+              </Stack>
             </Inline>
 
-            <Heading as="h4">3. When</Heading>
+            <Heading as="h4">3. When, and how critical</Heading>
             {loadingPlan && <Spinner size="small" label="Reading deadlines from Jira" />}
             {!form.deliverableIssueKey && <Text>Pick a deliverable to see the deadlines of every task involved.</Text>}
             {plan && (
@@ -202,45 +272,51 @@ export const NewCommitment = ({ board, preset = {}, onClose, onCreated }) => {
               {plan?.latestSafe && plan.latestSafe !== plan.suggested && form.committedDate !== plan.latestSafe && (
                 <Button appearance="subtle" onClick={() => set('committedDate')(plan.latestSafe)}>{`Use latest safe date ${plan.latestSafe}`}</Button>
               )}
-              {!plan && <Button appearance="subtle" onClick={() => set('committedDate')(addDays(board.today, 14))}>In two weeks</Button>}
             </Inline>
-            <Field id="criticality" label="Criticality">
-              <Select id="criticality" options={CRITICALITY} value={CRITICALITY.find((o) => o.value === form.criticality)}
-                onChange={(o) => set('criticality')(o?.value ?? 'normal')} />
+            <Field id="criticality" label="Criticality"
+              help="How much it matters if this promise slips. It scales the urgency score and decides whether a breach is escalated.">
+              <Select id="criticality" options={CRITICALITY.map(({ value, label }) => ({ value, label }))}
+                value={{ value: crit.value, label: crit.label }} onChange={(o) => set('criticality')(o?.value ?? 'normal')} />
             </Field>
+            <Stack space="space.050">
+              {CRITICALITY.map((o) => (
+                <Text key={o.value} size="small" weight={o.value === form.criticality ? 'semibold' : 'regular'}>{`${o.label}: ${o.help}`}</Text>
+              ))}
+            </Stack>
 
-            <Heading as="h4">4. Who stands behind it</Heading>
-            <Checkbox label="Confirm now (I am the owner, or a project administrator confirming for them)" isChecked={form.confirmNow}
-              onChange={() => set('confirmNow')(!form.confirmNow)} />
-            <Text>{form.confirmNow
-              ? 'Owner: the person accountable for the promise.'
-              : 'Ask someone to confirm it: Covenant @mentions them on the deliverable. Until they confirm, it shows on the map as awaiting confirmation and is not scored.'}</Text>
-            {people.length > 0 && (
-              <Stack space="space.050">
-                <Text size="small">Suggested from the tasks above and the space:</Text>
-                <Inline space="space.100" shouldWrap>
-                  {people.map((p) => (
-                    <Button key={p.accountId} spacing="compact" isSelected={form.ownerId === p.accountId}
-                      onClick={() => set('ownerId')(p.accountId)}>{`${p.displayName} · ${p.why}`}</Button>
-                  ))}
-                  <Button spacing="compact" isSelected={form.ownerId === board.me} onClick={() => set('ownerId')(board.me)}>Me</Button>
-                </Inline>
+            <Heading as="h4">4. Who confirms it</Heading>
+            <Text>A promise is tracked, scored and escalated only after the person accountable for it confirms it.</Text>
+            <RadioGroup name="who" options={WHO} value={form.who}
+              onChange={(e) => setForm((f) => ({ ...f, who: e.target.value, ownerId: null }))} />
+            {form.who !== 'me' && (
+              <Stack space="space.100">
+                <Text>{form.who === 'admin' ? 'Who owns it?' : 'Who should confirm it? Covenant @mentions them on the deliverable issue.'}</Text>
+                {peopleGroups.map((g) => (
+                  <Stack key={g.title} space="space.050">
+                    <Text size="small" weight="semibold">{g.title}</Text>
+                    <Inline space="space.100" shouldWrap>
+                      {g.people.map((p) => (
+                        <Button key={p.accountId} spacing="compact" isSelected={form.ownerId === p.accountId}
+                          onClick={() => set('ownerId')(p.accountId)}>{`${p.displayName} · ${p.why}`}</Button>
+                      ))}
+                    </Inline>
+                  </Stack>
+                ))}
+                <UserPicker label="Or search for anyone" name="ownerId" onChange={(u) => set('ownerId')(u?.id ?? null)} />
+                {form.who === 'other' && (
+                  <Field id="confirmingTeam" label="They confirm for team" help="Defaults to the providing team.">
+                    <Combo id="confirmingTeam" value={form.confirmingTeam || form.providerTeam} options={teamOptions}
+                      placeholder="Team" onChange={set('confirmingTeam')} />
+                  </Field>
+                )}
               </Stack>
-            )}
-            <UserPicker label={form.confirmNow ? 'Owner (someone else)' : 'Ask someone else'} name="ownerId"
-              description="Search anyone on the site." onChange={(u) => set('ownerId')(u?.id ?? board.me)} />
-            {!form.confirmNow && (
-              <Field id="confirmingTeam" label="On behalf of team" help="The team that person speaks for; defaults to the providing team.">
-                <Combo id="confirmingTeam" value={form.confirmingTeam || form.providerTeam} options={teamOptions}
-                  placeholder="Team" onChange={set('confirmingTeam')} />
-              </Field>
             )}
           </Stack>
         </ModalBody>
         <ModalFooter>
           <Button appearance="subtle" onClick={onClose}>Cancel</Button>
           <Button appearance="primary" isDisabled={saving} onClick={submit}>
-            {saving ? 'Saving…' : form.confirmNow ? 'Create and confirm' : form.ownerId !== board.me ? 'Create and ask to confirm' : 'Create proposal'}
+            {saving ? 'Saving…' : form.who === 'other' ? 'Create and ask to confirm' : 'Create and confirm'}
           </Button>
         </ModalFooter>
       </Modal>

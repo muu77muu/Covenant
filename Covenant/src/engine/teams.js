@@ -13,6 +13,8 @@ const UNKNOWN_PROVIDER = 'Unassigned team';
 const UNKNOWN_RECIPIENT = 'Unspecified team';
 
 export const teamKey = (name) => String(name ?? '').trim().toLowerCase();
+// Label-safe form of a team name, for "team-<slug>" Jira labels (Jira labels cannot contain spaces).
+export const teamSlug = (name) => String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
 const clean = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 

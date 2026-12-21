@@ -5,9 +5,9 @@ import {
 } from '@forge/react';
 import { events, invoke } from '@forge/bridge';
 import { buildTeamMap, filterCommitments, activeFilterCount, NO_FILTERS, teamKey, teamsOf } from '../../engine/teams.js';
-import { graphModel, layoutGraph } from '../../engine/graphLayout.js';
+import { graphModel, layoutGraph, taskModel } from '../../engine/graphLayout.js';
 import {
-  STATUS, STATUS_ORDER, Legend, UrgencyLozenge, isHot, issueLink, reasonsOf, commitmentHead, commitmentRow, edgeHead, edgeRow, teamHead, teamRow,
+  STATUS, STATUS_ORDER, UrgencyLozenge, isHot, issueLink, reasonsOf, commitmentHead, commitmentRow, edgeHead, edgeRow, teamHead, teamRow,
   chainHead, chainRow, chartData,
 } from './parts.jsx';
 import { NewCommitment } from './NewCommitment.jsx';
@@ -29,9 +29,13 @@ export const Board = ({ title, intro, adminActions }) => {
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [filters, setFilters] = useState(NO_FILTERS);
-  const [pair, setPair] = useState(null);           // arrow selected on the map: { id, from, to }
+  const [pair, setPair] = useState(null);           // arrow selected on the team map: { id, from, to }
+  const [teamSel, setTeamSel] = useState(null);     // team selected on the team map: { id, name } (highlights; does not filter)
   const [tab, setTab] = useState(0);
   const [creating, setCreating] = useState(null);   // null, or preset values for the form
+  const [mapMode, setMapMode] = useState('teams');   // 'teams' | 'tasks': both maps share the one Frame
+  const [tasks, setTasks] = useState(null);         // Jira tasks for the task map (getTaskGraph)
+  const [taskSel, setTaskSel] = useState(null);     // task or link selected on the task map
 
   const load = async () => {
     try {
@@ -62,7 +66,7 @@ export const Board = ({ title, intro, adminActions }) => {
         if (r?.error) { setMessage({ type: 'error', text: r.error }); break; }
         if (r?.done) { setMessage({ type: 'success', text: done(r) }); break; }
         setMessage({ type: 'information', text: describeStep(r) });
-        payload = { step: r.next, offset: r.offset ?? 0 };
+        payload = { step: r.next, offset: r.offset ?? 0, carry: r.carry };
       }
       await load();
     } catch (e) { setMessage({ type: 'error', text: String(e) }); }
@@ -73,7 +77,23 @@ export const Board = ({ title, intro, adminActions }) => {
   const all = board?.commitments ?? [];
   const shown = useMemo(() => filterCommitments(all, filters, board?.today), [all, filters, board?.today]);
   const map = useMemo(() => buildTeamMap(shown), [shown]);
-  const graph = useMemo(() => layoutGraph(graphModel(shown)), [shown]);
+  const teamGraph = useMemo(() => layoutGraph(graphModel(shown)), [shown]);
+
+  // Task map: the deliverables, waiting issues and downstream issues of the commitments on screen.
+  const taskKeys = useMemo(() => [...new Set(shown.flatMap((c) => [c.deliverableIssueKey, ...(c.dependentIssueKeys ?? []),
+    ...(c.impact ?? []).map((i) => i.issueKey)]))].sort(), [shown]);
+  useEffect(() => {
+    if (mapMode !== 'tasks' || !taskKeys.length) return;
+    let live = true;
+    invoke('getTaskGraph', { keys: taskKeys }).then((r) => { if (live) setTasks(r?.error ? { tasks: {} } : r); });
+    return () => { live = false; };
+  }, [mapMode, taskKeys.join(',')]);
+  const taskGraph = useMemo(() => (tasks ? layoutGraph(taskModel(shown, Object.fromEntries(
+    Object.entries(tasks.tasks).filter(([k]) => taskKeys.includes(k))), board?.today)) : null), [tasks, shown]);
+  const graph = mapMode === 'tasks' ? taskGraph : teamGraph;
+  const taskCommitments = taskSel ? shown.filter((c) => (taskSel.kind === 'node'
+    ? c.deliverableIssueKey === taskSel.id || (c.dependentIssueKeys ?? []).includes(taskSel.id)
+    : c.deliverableIssueKey === taskSel.from && (c.dependentIssueKeys ?? []).includes(taskSel.to))) : [];
   const pairEdge = pair ? map.edges.find((e) => e.key === pair.id) : null;
   const pairCommitments = pairEdge ? shown.filter((c) => {
     const t = teamsOf(c);
@@ -85,17 +105,21 @@ export const Board = ({ title, intro, adminActions }) => {
 
   // ---------- map frame wiring (Events API) ----------
   const latest = useRef(null);
-  const selection = filters.team ? { kind: 'team', team: teamKey(filters.team) }
-    : pairEdge ? { kind: 'pair', id: pairEdge.key, from: pairEdge.from, to: pairEdge.to } : { kind: 'none' };
-  latest.current = { graph, selected: selection };
-  useEffect(() => { events.emit(EVT.data, latest.current); }, [graph, filters.team, pairEdge?.key]);
+  // Selecting on the map only highlights (the frame greys out the rest); it never filters, so the
+  // map keeps its size and layout. Use "Show only this team" to filter the whole board.
+  const selection = mapMode === 'tasks' ? (taskSel ?? { kind: 'none' })
+    : teamSel ? { kind: 'node', id: teamSel.id }
+      : pairEdge ? { kind: 'pair', id: pairEdge.key, from: pairEdge.from, to: pairEdge.to } : { kind: 'none' };
+  latest.current = { mode: mapMode, graph, selected: selection };
+  useEffect(() => { events.emit(EVT.data, latest.current); }, [graph, mapMode, teamSel?.id, pairEdge?.key, taskSel?.id]);
   useEffect(() => {
     const subs = [
       events.on(EVT.ready, () => events.emit(EVT.data, latest.current)),
       events.on(EVT.select, (s) => {
-        if (s?.kind === 'team') { setPair(null); setFilters((f) => ({ ...f, team: s.name })); }
-        else if (s?.kind === 'pair') { setFilters((f) => ({ ...f, team: null })); setPair({ id: s.id, from: s.from, to: s.to }); }
-        else { setPair(null); setFilters((f) => ({ ...f, team: null })); }
+        if (s?.mode === 'tasks') { setTaskSel(s.kind === 'none' ? null : s); return; }
+        if (s?.kind === 'node') { setPair(null); setTeamSel({ id: s.id, name: s.name }); }
+        else if (s?.kind === 'pair') { setTeamSel(null); setPair({ id: s.id, from: s.from, to: s.to }); }
+        else { setPair(null); setTeamSel(null); }
       }),
     ];
     return () => subs.forEach((p) => p.then((s) => s.unsubscribe()).catch(() => {}));
@@ -250,10 +274,31 @@ export const Board = ({ title, intro, adminActions }) => {
 
             <TabPanel>
               <Stack space="space.150">
-                <Text>Each box is a team; each arrow is the set of promises one team made to another, pointing at the team that is waiting. Click a team to filter everything to it; click an arrow to list its commitments.</Text>
-                <Legend />
-                <Frame resource="depgraph" width="100%" height={`${Math.max(180, graph.height + 16)}px`} />
-                {pairEdge && (
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <ButtonGroup label="Map view">
+                    <Button isSelected={mapMode === 'teams'} onClick={() => setMapMode('teams')}>Team map</Button>
+                    <Button isSelected={mapMode === 'tasks'} onClick={() => setMapMode('tasks')}>Task map</Button>
+                  </ButtonGroup>
+                  <Text size="small">{mapMode === 'tasks'
+                    ? 'Jira tasks behind the promises on screen, and how they block each other. Click to highlight; click again or on empty space to clear.'
+                    : 'Teams, and the promises between them. Click to highlight; click again or on empty space to clear.'}</Text>
+                </Inline>
+                {mapMode === 'tasks' && !taskGraph && <Spinner size="small" label="Loading tasks from Jira" />}
+                <Frame resource="depgraph" width="100%" height="620px" />
+                {mapMode === 'tasks' && taskSel && (
+                  <Stack space="space.100">
+                    <Inline spread="space-between" alignBlock="center">
+                      <Heading as="h3">{taskSel.kind === 'node' ? `Promises on ${taskSel.id}` : `${taskSel.from} blocks ${taskSel.to}`}</Heading>
+                      <Inline space="space.100">
+                        {issueLink(taskSel.kind === 'node' ? taskSel.id : taskSel.from)}
+                        <Button spacing="compact" appearance="subtle" onClick={() => setTaskSel(null)}>Close</Button>
+                      </Inline>
+                    </Inline>
+                    {taskCommitments.length ? table(taskCommitments, 'Promises on this task')
+                      : <Text>No promise between teams is recorded on this. Use New commitment to add one.</Text>}
+                  </Stack>
+                )}
+                {mapMode === 'teams' && pairEdge && (
                   <Stack space="space.100">
                     <Inline spread="space-between" alignBlock="center">
                       <Heading as="h3">{`${pairEdge.from} → ${pairEdge.to}`}</Heading>
@@ -267,10 +312,20 @@ export const Board = ({ title, intro, adminActions }) => {
                     {table(pairCommitments, `Commitments from ${pairEdge.from} to ${pairEdge.to}`)}
                   </Stack>
                 )}
-                {!pairEdge && filters.team && (
+                {mapMode === 'teams' && !pairEdge && teamSel && (
                   <Stack space="space.100">
-                    <Heading as="h3">{`Commitments involving ${filters.team}`}</Heading>
-                    {table(shown, `Commitments involving ${filters.team}`)}
+                    <Inline spread="space-between" alignBlock="center">
+                      <Heading as="h3">{`Promises involving ${teamSel.name}`}</Heading>
+                      <ButtonGroup label="Team actions">
+                        <Button spacing="compact" onClick={() => { setFilters((f) => ({ ...f, team: teamSel.name })); setTeamSel(null); }}>
+                          Show only this team everywhere
+                        </Button>
+                        <Button spacing="compact" appearance="subtle" onClick={() => setTeamSel(null)}>Close</Button>
+                      </ButtonGroup>
+                    </Inline>
+                    {table(shown.filter((c) => { const t = teamsOf(c);
+                      return teamKey(t.provider.name) === teamSel.id || teamKey(t.recipient.name) === teamSel.id; }),
+                    `Promises involving ${teamSel.name}`)}
                   </Stack>
                 )}
               </Stack>

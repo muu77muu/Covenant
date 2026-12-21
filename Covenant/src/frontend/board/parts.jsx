@@ -26,13 +26,6 @@ export const UrgencyLozenge = ({ u }) => (u && u.level !== 'none'
 export const issueLink = (key) => <Link key={key} href={`/browse/${key}`}>{key}</Link>;
 const n = (x) => (x ? String(x) : '–');
 
-export const Legend = () => (
-  <Inline space="space.100" shouldWrap alignBlock="center">
-    <Text>Arrow colour = most troubled promise:</Text>
-    {STATUS_ORDER.map((s) => <StatusLozenge key={s} status={s} />)}
-    <Text>One line per promise; dashed = not confirmed yet; thick and glowing = high or critical urgency; a red or orange ! on a team = it owes urgent promises.</Text>
-  </Inline>
-);
 
 export const isHot = (c) => ['high', 'critical'].includes(c.urgency?.level);
 

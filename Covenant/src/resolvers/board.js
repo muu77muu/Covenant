@@ -186,8 +186,11 @@ export function defineBoard(resolver, scopeOf) {
       ? `project = "${projectKey}" AND resolution = Unresolved ORDER BY duedate ASC, updated DESC`
       : 'resolution = Unresolved AND updated >= -90d ORDER BY updated DESC';
     const issues = await searchIssues(jql, 100);
+    // Names of the people who own commitments in scope, so the form can suggest them by team.
+    const { all } = await load(projectKey);
+    const owners = await displayNames([...new Set(all.map((c) => c.ownerId).filter(Boolean))].slice(0, 50));
     return { issues, jiraTeams: [...new Set(issues.map((i) => i.team).filter(Boolean))].sort(),
-      people: projectKey ? await projectPeople(projectKey) : [] };
+      people: projectKey ? await projectPeople(projectKey) : [], owners };
   }));
 
   // Everything the form needs once a deliverable is picked: the dependency graph from Jira (as the
@@ -215,13 +218,41 @@ export function defineBoard(resolver, scopeOf) {
     return { graph: Object.fromEntries(Object.entries(graph).map(([k, v]) => [k, { dueDate: v.dueDate, remainingDays: v.remainingDays,
       blocks: v.blocks, team: v.team?.name ?? null, projectKey: v.projectKey }])), issues, people };
   }));
+
+  // The Jira tasks behind the commitments on screen, for the task map: summary, team, dates and
+  // Blocks links. Read as the user (keys they cannot see are left out), at most 80 tasks.
+  resolver.define('getTaskGraph', safe(async ({ payload = {} }) => {
+    const keys = [...new Set((payload.keys ?? []).map((k) => String(k).toUpperCase()).filter((k) => ISSUE_KEY.test(k)))].slice(0, 80);
+    const tasks = {};
+    for (let i = 0; i < keys.length; i += 40) {
+      // JQL fails as a whole when one key is missing, so fall back to one request per key.
+      const chunk = keys.slice(i, i + 40);
+      let found = await searchIssues(`key in (${chunk.join(',')})`, 40).catch(() => null);
+      if (!found || !found.length) {
+        found = (await Promise.all(chunk.map((k) => searchIssues(`key = ${k}`, 1).catch(() => [])))).flat();
+      }
+      for (const t of found) tasks[t.key] = t;
+    }
+    return { tasks, truncated: (payload.keys ?? []).length > 80 };
+  }));
 }
 
-// ---------- helpers for the form ----------
+// ---------- helpers for the form and the task map ----------
+
+// accountId -> display name, read as the user.
+async function displayNames(accountIds) {
+  const out = {};
+  for (let i = 0; i < accountIds.length; i += 10) {
+    const q = new URLSearchParams(accountIds.slice(i, i + 10).map((id) => ['accountId', id]));
+    const res = await api.asUser().requestJira(route`/rest/api/3/user/bulk?${q}`);
+    if (res.ok) for (const u of (await res.json()).values ?? []) out[u.accountId] = u.displayName;
+  }
+  return out;
+}
 
 async function searchIssues(jql, max) {
   const teamField = await teamFieldId();
-  const fields = ['summary', 'duedate', 'status', 'assignee', 'project', 'timeestimate', ...(teamField ? [teamField] : [])].join(',');
+  const fields = ['summary', 'duedate', 'status', 'assignee', 'project', 'timeestimate', 'labels', 'resolutiondate', 'issuelinks', ...(teamField ? [teamField] : [])].join(',');
   const res = await api.asUser().requestJira(route`/rest/api/3/search/jql?${new URLSearchParams({ jql, fields, maxResults: String(max) })}`);
   if (!res.ok) return [];
   return ((await res.json()).issues ?? []).map(({ key, fields: f }) => ({
@@ -229,6 +260,9 @@ async function searchIssues(jql, max) {
     remainingDays: f.timeestimate != null ? Math.ceil(f.timeestimate / 3600 / 8) : null,
     assignee: f.assignee ? { accountId: f.assignee.accountId, displayName: f.assignee.displayName } : null,
     team: teamField ? teamFromField(f[teamField])?.name ?? null : null,
+    labels: f.labels ?? [], resolved: Boolean(f.resolutiondate),
+    // "Blocks" link: when this issue holds outwardIssue X, this issue blocks X
+    blocks: (f.issuelinks ?? []).filter((l) => l.type?.name === 'Blocks' && l.outwardIssue).map((l) => l.outwardIssue.key),
   }));
 }
 

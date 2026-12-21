@@ -4,6 +4,7 @@ import { addDays } from '../engine/dates.js';
 import { putCommitment, putDecision, commitmentsForProject, deleteCommitment, activeDecisions,
   deleteDecision } from '../adapters/store.js';
 import { reevaluate } from '../triggers/evaluate.js';
+import { teamSlug } from '../engine/teams.js';
 
 // Demo scenario: "Checkout v2" for an Acme Retail pilot, two weeks out.
 //
@@ -158,10 +159,10 @@ async function inBatches(items, size, fn) {
 // ---------- steps ----------
 
 // seed(projectKey, ownerAccountId, { step, offset }) -> { step, done, next?, offset?, ... }
-export async function seed(projectKey, ownerAccountId, { step = 'issues', offset = 0 } = {}, today = new Date().toISOString().slice(0, 10)) {
+export async function seed(projectKey, ownerAccountId, { step = 'issues', offset = 0, carry } = {}, today = new Date().toISOString().slice(0, 10)) {
   const D = (n) => addDays(today, n);
   if (step === 'issues') return seedIssues(projectKey, D);
-  if (step === 'commitments') return seedCommitments(projectKey, ownerAccountId, D);
+  if (step === 'commitments') return seedCommitments(projectKey, ownerAccountId, D, carry);
   if (step === 'evaluate') return seedEvaluate(projectKey, today, offset);
   throw new Error(`unknown seed step ${step}`);
 }
@@ -172,30 +173,49 @@ async function seedIssues(projectKey, D) {
   if (existing.length) {
     return { error: `Demo data already exists (${existing.length} issues); use "Clear demo data" first to reload it.` };
   }
-  // Creates a Task. If the project's create screen lacks Time tracking, retries without the estimate.
+  // Creates a Task. If the project's create screen lacks Time tracking, Jira rejects the estimate
+  // with 400: the task is created without it, and later tasks skip the estimate straight away.
+  let withEstimate = true;
   const create = async (t) => {
     const fields = { project: { key: projectKey }, issuetype: { name: 'Task' }, summary: t.summary, duedate: D(t.due),
-      labels: [DEMO_LABEL], description: adf(`${t.text} Owning team: ${t.team}.`) };
-    if (!t.est) return jira(route`/rest/api/3/issue`, 'POST', { fields });
+      // team-<name> label: how the board knows which team owns a task when Jira's Team field is not used
+      labels: [DEMO_LABEL, `team-${teamSlug(t.team)}`], description: adf(`${t.text} Owning team: ${t.team}.`) };
+    if (!t.est || !withEstimate) return jira(route`/rest/api/3/issue`, 'POST', { fields });
     try { return await jira(route`/rest/api/3/issue`, 'POST', { fields: { ...fields, timetracking: { remainingEstimate: t.est } } }); }
-    catch (e) { if (e.status === 400) return jira(route`/rest/api/3/issue`, 'POST', { fields }); throw e; }
+    catch (e) {
+      if (e.status !== 400) throw e;
+      withEstimate = false;
+      return jira(route`/rest/api/3/issue`, 'POST', { fields });
+    }
   };
-  const created = await inBatches(TASKS, 5, create);
-  const key = Object.fromEntries(TASKS.map((t, i) => [t.id, created[i].key]));
+  // One task with an estimate goes first, alone, to learn whether estimates are accepted; the rest
+  // are created five at a time, which keeps the step well inside the 25-second limit.
+  const probe = TASKS.find((t) => t.est);
+  const createdById = { [probe.id]: await create(probe) };
+  const rest = TASKS.filter((t) => t !== probe);
+  (await inBatches(rest, 5, create)).forEach((issue, i) => { createdById[rest[i].id] = issue; });
+  const key = Object.fromEntries(TASKS.map((t) => [t.id, createdById[t.id].key]));
 
   // In POST /issueLink the inwardIssue receives the outward phrase: "A blocks B".
   const links = TASKS.flatMap((t) => t.blocks.map((b) => [key[t.id], key[b]]));
   await inBatches(links, 6, ([a, b]) => jira(route`/rest/api/3/issueLink`, 'POST',
     { type: { name: 'Blocks' }, inwardIssue: { key: a }, outwardIssue: { key: b } }));
   await inBatches(EVIDENCE, 6, ([id, text]) => jira(route`/rest/api/3/issue/${key[id]}/comment`, 'POST', { body: adf(text(D)) }));
-  return { step: 'issues', next: 'commitments', created: Object.values(key), links: links.length };
+  // The keys go back to the page and come back with the next step: Jira's search index can lag a
+  // few seconds behind new issues, so step 2 must not depend on finding them by search.
+  return { step: 'issues', next: 'commitments', created: Object.values(key), links: links.length, carry: { keys: key } };
 }
 
 // Step 2: the commitments (each quoted in a comment on its deliverable, as if captured from it)
 // and two confirmed decisions.
-async function seedCommitments(projectKey, ownerAccountId, D) {
-  const bySummary = Object.fromEntries((await demoIssues(projectKey)).map((i) => [i.summary, i.key]));
-  const key = Object.fromEntries(TASKS.map((t) => [t.id, bySummary[t.summary]]));
+async function seedCommitments(projectKey, ownerAccountId, D, carry) {
+  // Keys from step 1 (validated: must be issue keys of this project); search only as a fallback.
+  const valid = (k) => typeof k === 'string' && k.startsWith(`${projectKey}-`) && /^[A-Z][A-Z0-9_]+-\d+$/.test(k);
+  let key = Object.fromEntries(TASKS.map((t) => [t.id, carry?.keys?.[t.id]]).filter(([, k]) => valid(k)));
+  if (Object.keys(key).length !== TASKS.length) {
+    const bySummary = Object.fromEntries((await demoIssues(projectKey)).map((i) => [i.summary, i.key]));
+    key = Object.fromEntries(TASKS.map((t) => [t.id, bySummary[t.summary]]));
+  }
   const missing = TASKS.filter((t) => !key[t.id]).map((t) => t.summary);
   if (missing.length) return { error: `Demo issues missing: ${missing.join(', ')}. Clear the demo data and load it again.` };
   if ((await commitmentsForProject(projectKey)).some((c) => c.demo)) return { step: 'commitments', next: 'evaluate', offset: 0 };
