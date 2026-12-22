@@ -270,7 +270,7 @@ export function overloadedTeams(commitments, today, { window = 14, dueSoon: minD
 
 export const NO_FILTERS = Object.freeze({
   team: null, statuses: [], minUrgency: null, due: null, search: '', project: null, includeProposed: true, inLoop: false,
-  owner: null, changePending: false,
+  owner: null, changePending: false, recordedBy: null,
 });
 
 // Keeps the commitments that match every active filter.
@@ -284,6 +284,8 @@ export const NO_FILTERS = Object.freeze({
 //   inLoop:          true keeps only promises inside a loop (circular dependency) between teams
 //   owner:           account id; keeps the promises this person owns ("My promises")
 //   changePending:   true keeps promises with a proposed change waiting for an answer
+//   recordedBy:      account id; keeps promises this person recorded and someone else owns
+//                    ("Promised to me": the person is the side waiting for it)
 export function filterCommitments(commitments, filters = NO_FILTERS, today = new Date().toISOString().slice(0, 10)) {
   const f = { ...NO_FILTERS, ...filters };
   const inLoop = f.inLoop ? new Set(teamLoops(commitments.filter((c) => !c.restricted)).flatMap((l) => l.commitmentIds)) : null;
@@ -294,6 +296,7 @@ export function filterCommitments(commitments, filters = NO_FILTERS, today = new
     if (inLoop && !inLoop.has(c.id)) return false;
     if (f.owner && c.ownerId !== f.owner) return false;
     if (f.changePending && !c.pendingChange) return false;
+    if (f.recordedBy && (c.capturedBy !== f.recordedBy || c.ownerId === f.recordedBy)) return false;
     const status = statusOf(c);
     if (!f.includeProposed && status === 'proposed') return false;
     if (f.statuses?.length && !f.statuses.includes(status)) return false;
@@ -319,5 +322,5 @@ export function filterCommitments(commitments, filters = NO_FILTERS, today = new
 export const activeFilterCount = (filters) => {
   const f = { ...NO_FILTERS, ...filters };
   return [f.team, f.statuses?.length, f.minUrgency, f.due, String(f.search ?? '').trim(), f.project,
-    f.includeProposed === false, f.inLoop, f.owner, f.changePending].filter(Boolean).length;
+    f.includeProposed === false, f.inLoop, f.owner, f.changePending, f.recordedBy].filter(Boolean).length;
 };

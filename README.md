@@ -160,6 +160,13 @@ Not entered: MCP and Marketplace bonuses.
    - **DevOps engineer → Customers (v3.0 launch)** (critical): the announced launch is at risk.
    - **Designer → Support engineer** and **Support engineer → Customers**: proposals, not yet confirmed.
 
+   **Two people:** if the project has a second active user, they play the QA engineer, frontend developer
+   and support engineer (their tasks are assigned to them), and you play the other roles. Each promise is
+   owned by whoever plays the promising role and recorded by whoever waits for it, so log in as each
+   person to see their own promises, the **Promised to me** filter, a change waiting for *their* answer
+   (the designer's and QA's proposed dates), a proposal for *them* to confirm, and escalations that
+   reach the other person. With nobody else in the project, you play every role.
+
    Two confirmed decisions are added too (billing changes reach customers only after security review;
    mock billing endpoints for internal integration only). Covenant posts reminder and escalation comments
    that @mention you as the owner and the project lead. **Clear demo data** removes all of it so the demo

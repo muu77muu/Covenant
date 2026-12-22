@@ -111,3 +111,16 @@ describe('Teamwork Graph documents (write side)', () => {
     expect(a).not.toBe(c);
   });
 });
+
+describe('"Promised to me" filter', async () => {
+  const { filterCommitments, activeFilterCount } = await import('../teams.js');
+  it('keeps promises I recorded that someone else owns', () => {
+    const list = [
+      { ...base, id: 'a', ownerId: 'other', capturedBy: 'me' },
+      { ...base, id: 'b', ownerId: 'me', capturedBy: 'me' },
+      { ...base, id: 'c', ownerId: 'other', capturedBy: 'other' },
+    ];
+    expect(filterCommitments(list, { recordedBy: 'me' }, TODAY).map((c) => c.id)).toEqual(['a']);
+    expect(activeFilterCount({ recordedBy: 'me' })).toBe(1);
+  });
+});

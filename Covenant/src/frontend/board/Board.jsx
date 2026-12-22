@@ -105,6 +105,8 @@ export const Board = ({ title, intro, adminActions }) => {
   const overloaded = useMemo(() => overloadedTeams(all, board?.today ?? new Date().toISOString().slice(0, 10)), [all, board?.today]);
   // Proposed changes this person can accept or reject.
   const toDecide = all.filter((c) => c.pendingChange && c.canDecide);
+  // Proposals this person owns: only they (or a project admin) can make them count.
+  const toConfirm = all.filter((c) => c.confirmation !== 'confirmed' && c.isOwner && c.lifecycle !== 'fulfilled');
 
   // Task map: the deliverables, waiting issues and downstream issues of the commitments on screen.
   const taskKeys = useMemo(() => [...new Set(shown.flatMap((c) => [c.deliverableIssueKey, ...(c.dependentIssueKeys ?? []),
@@ -175,6 +177,8 @@ export const Board = ({ title, intro, adminActions }) => {
     { label: 'High or critical urgency', f: { minUrgency: 'high' } },
     ...(loops.length ? [{ label: 'In a loop', f: { inLoop: true } }] : []),
     ...(board && all.some((c) => c.ownerId === board.me) ? [{ label: 'My promises', f: { owner: board.me } }] : []),
+    ...(board && all.some((c) => c.capturedBy === board.me && c.ownerId !== board.me)
+      ? [{ label: 'Promised to me', f: { recordedBy: board.me } }] : []),
     ...(all.some((c) => c.pendingChange) ? [{ label: 'Change waiting', f: { changePending: true } }] : []),
   ];
   const isQuick = (q) => JSON.stringify({ ...NO_FILTERS, ...q.f }) === JSON.stringify(filters);
@@ -336,11 +340,12 @@ export const Board = ({ title, intro, adminActions }) => {
       {board && all.length > 0 && (
         <Stack space="space.200">
           {/* Needs attention: high and critical commitments, whatever the filters say */}
-          {(hot.length > 0 || loops.length > 0 || toDecide.length > 0 || overloaded.length > 0) && (
+          {(hot.length > 0 || loops.length > 0 || toDecide.length > 0 || toConfirm.length > 0 || overloaded.length > 0) && (
             <SectionMessage appearance={hot.some((c) => c.urgency.level === 'critical') ? 'error' : 'warning'}
               title={`Needs attention: ${[hot.length ? `${hot.length} high or critical commitment(s)` : '',
                 loops.length ? `${loops.length} circular dependenc${loops.length === 1 ? 'y' : 'ies'}` : '',
                 toDecide.length ? `${toDecide.length} change(s) for you to answer` : '',
+                toConfirm.length ? `${toConfirm.length} promise(s) for you to confirm` : '',
                 overloaded.length ? `${overloaded.length} overloaded team(s)` : ''].filter(Boolean).join(', ')}`}>
               <Stack space="space.100">
                 {toDecide.map((c) => (
@@ -349,6 +354,17 @@ export const Board = ({ title, intro, adminActions }) => {
                     {issueLink(c.deliverableIssueKey)}
                     <Text>{`${teamsOf(c).provider.name} → ${teamsOf(c).recipient.name}: ${describeChange(c.pendingChange)}`}</Text>
                     <Button spacing="compact" appearance="primary" isDisabled={busy} onClick={() => setDetails({ c, tab: 1 })}>Review</Button>
+                  </Inline>
+                ))}
+                {toConfirm.map((c) => (
+                  <Inline key={`cnf-${c.id}`} space="space.100" alignBlock="center" shouldWrap>
+                    <Lozenge appearance="new">Awaiting your confirmation</Lozenge>
+                    {issueLink(c.deliverableIssueKey)}
+                    <Text>{`${teamsOf(c).provider.name} → ${teamsOf(c).recipient.name}, due ${c.committedDate}: ${c.statement}`}</Text>
+                    <Button spacing="compact" appearance="primary" isDisabled={busy}
+                      onClick={() => run('confirmCommitment', { id: c.id }, () => 'Confirmed. It is now tracked, scored and escalated when needed.')}>
+                      Confirm
+                    </Button>
                   </Inline>
                 ))}
                 {loops.map((lp) => {

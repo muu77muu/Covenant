@@ -5,7 +5,8 @@ vi.mock('@forge/api', () => ({ default: {}, route: () => '' }));
 vi.mock('../../adapters/store.js', () => ({}));
 vi.mock('../../triggers/evaluate.js', () => ({}));
 
-const { SCENARIO } = await import('../seed.js');
+const { SCENARIO, castFor, playedBy, PARTNER_ROLES } = await import('../seed.js');
+const { mayDecide } = await import('../../engine/changes.js');
 const { TASKS, EVIDENCE, COMMITMENTS } = SCENARIO;
 const ids = new Set(TASKS.map((t) => t.id));
 
@@ -73,10 +74,47 @@ describe('demo suggestions and renegotiation', () => {
       .toEqual(['dash>qav3', 'docs>announce', 'rating>qav3', 'spec>design']);
   });
 
-  it('has one pending change, one earlier date move and one low-confidence promise', () => {
-    expect(COMMITMENTS.filter((c) => c.propose).map((c) => c.on)).toEqual(['pg']);
+  it('has three pending changes, one earlier date move and one low-confidence promise', () => {
+    expect(COMMITMENTS.filter((c) => c.propose).map((c) => c.on)).toEqual(['design', 'qahot', 'pg']);
     expect(COMMITMENTS.filter((c) => c.moved).map((c) => c.on)).toEqual(['proto']);
     expect(COMMITMENTS.filter((c) => c.confidence?.level === 'low').map((c) => c.on)).toEqual(['qav3']);
     for (const c of COMMITMENTS.filter((x) => x.propose)) expect(c.propose.date).toBeGreaterThan(c.date);
+  });
+});
+
+describe('demo with two people', () => {
+  const ME = 'acc-me';
+  const YOU = 'acc-you';
+  // The commitments as the seed stores them: owner, recorder, pending change by the owner.
+  const cast = (partner) => COMMITMENTS.map((spec) => {
+    const { owner, recorder, contact } = castFor(spec, ME, partner);
+    return { spec, ownerId: owner, capturedBy: recorder, escalationContactId: contact,
+      confirmation: spec.confirmed ? 'confirmed' : 'proposed',
+      pendingChange: spec.propose ? { proposedBy: owner } : null };
+  });
+
+  it('gives the second person the QA, frontend and support roles', () => {
+    expect(PARTNER_ROLES).toEqual(['QA engineer', 'Frontend developer', 'Support engineer']);
+    expect(playedBy('QA engineer', ME, YOU)).toBe(YOU);
+    expect(playedBy('Tech lead', ME, YOU)).toBe(ME);
+    expect(playedBy('QA engineer', ME, null)).toBe(ME);
+  });
+
+  it('gives each person promises of their own, promises made to them, a change to answer and a proposal to confirm', () => {
+    const list = cast(YOU);
+    for (const [who, other] of [[ME, YOU], [YOU, ME]]) {
+      expect(list.some((c) => c.ownerId === who), `${who} owns`).toBe(true);
+      expect(list.some((c) => c.capturedBy === who && c.ownerId === other), `${who} is promised to`).toBe(true);
+      // without admin rights, so the two-sided rule decides
+      expect(list.some((c) => c.pendingChange && mayDecide(c, who, false)), `${who} decides a change`).toBe(true);
+      expect(list.some((c) => c.confirmation === 'proposed' && c.ownerId === who), `${who} confirms`).toBe(true);
+    }
+  });
+
+  it('sends critical escalations to the other person, and plays every role alone without a second person', () => {
+    const two = cast(YOU).filter((c) => c.spec.crit === 'critical');
+    for (const c of two) expect(c.escalationContactId).toBe(c.ownerId === ME ? YOU : ME);
+    const alone = cast(null);
+    expect(alone.every((c) => c.ownerId === ME && c.capturedBy === ME && !c.escalationContactId)).toBe(true);
   });
 });

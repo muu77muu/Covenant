@@ -32,6 +32,14 @@ import { teamSlug } from '../engine/teams.js';
 //     the backend developer (or a project admin) has to accept or reject that.
 //   * Confidence: QA has said its confidence in the v3.0 sign-off is LOW, so it is at risk before
 //     any date has slipped.
+//   * Two people, when the project has them. The person loading the demo plays the product manager,
+//     designer, tech lead, backend developer and DevOps engineer; a second active user of the project
+//     (picked automatically) plays the QA engineer, frontend developer and support engineer. Each
+//     promise is owned by the person playing its providing role and recorded by the person playing
+//     the waiting role, so most hand-offs cross between the two accounts: each one has promises of
+//     its own, promises made to it, a change waiting for its answer and a proposal to confirm, and
+//     can nudge the other. Tasks are assigned to the person playing their role. With nobody else in
+//     the project, the loader plays every role (and decides changes as project admin).
 //   * Suggestions: four Blocks links between roles have no promise yet (spec -> designs,
 //     rating engine -> QA, dashboard -> QA, help articles -> announcement); the Suggestions tab
 //     offers them.
@@ -130,10 +138,12 @@ const COMMITMENTS = [
   { on: 'window', from: T.host, to: T.lead, date: 5, waits: ['pg'], crit: 'high', confirmed: true,
     text: (D) => `CloudHost will run our managed Postgres maintenance window on ${D(5)}.` },
   { on: 'design', from: T.design, to: T.fe, date: 4, waits: ['dash'], crit: 'normal', confirmed: true,
+    propose: { date: 5, reason: 'Dark-mode variants were added to the dashboard scope after the review.' },
     text: (D) => `The designer will hand over the usage dashboard designs by ${D(4)}.` },
   { on: 'email', from: T.design, to: T.support, date: 5, waits: ['verify'], crit: 'normal', confirmed: false,
     text: (D) => `The designer will have the invoice correction email ready for support by ${D(5)}.` },
   { on: 'qahot', from: T.qa, to: T.ops, date: 4, waits: ['hotfix'], crit: 'high', confirmed: true,
+    propose: { date: 5, reason: 'The rounding fix reached QA a day late, so the hotfix sign-off needs one more day.' },
     text: (D) => `QA will sign off hotfix 2.14.1 for deployment by ${D(4)}.` },
   { on: 'hotfix', from: T.ops, to: T.support, date: 5, waits: ['verify'], crit: 'critical', confirmed: true,
     text: (D) => `The DevOps engineer will deploy hotfix 2.14.1 to production by ${D(5)}.` },
@@ -163,6 +173,39 @@ const COMMITMENTS = [
 
 // Exported for tests (src/seed/__tests__/scenario.test.js), which check the scenario holds together.
 export const SCENARIO = { TASKS, EVIDENCE, COMMITMENTS };
+
+// ---------- who plays which role ----------
+
+// Roles played by the second person, when the project has one.
+export const PARTNER_ROLES = [T.qa, T.fe, T.support];
+const EXTERNAL = new Set([T.host, T.customer, T.customers]);
+
+// The account playing a role. Outside parties (CloudHost, customers) have no account: the loader
+// tracks them.
+export const playedBy = (role, me, partner) => (partner && PARTNER_ROLES.includes(role) ? partner : me);
+
+// Who owns, records and is escalated to for one commitment:
+//   owner     plays the providing role (promised it, confirms it, proposes changes, sets confidence)
+//   recorder  plays the waiting role (the other side: accepts or rejects changes)
+//   contact   for critical promises with two people: the other person, so escalations reach someone
+//             besides the owner
+export function castFor(spec, me, partner) {
+  const owner = playedBy(spec.from, me, partner);
+  const recorder = EXTERNAL.has(spec.to) ? me : playedBy(spec.to, me, partner);
+  const other = partner && owner === me ? partner : me;
+  return { owner, recorder, contact: partner && spec.crit === 'critical' ? other : null };
+}
+
+// A second active person who can be assigned issues in the project (not the loader), or null.
+// Sorted by account id, so every step of one load picks the same person.
+async function demoPartner(projectKey, me) {
+  try {
+    const users = await jira(route`/rest/api/3/user/assignable/search?${new URLSearchParams({ project: projectKey, maxResults: '50' })}`);
+    const u = (users ?? []).filter((x) => x.accountType === 'atlassian' && x.active !== false && x.accountId !== me)
+      .sort((a, b) => a.accountId.localeCompare(b.accountId))[0];
+    return u ? { accountId: u.accountId, displayName: u.displayName } : null;
+  } catch { return null; }
+}
 
 // ---------- Jira helpers (as the app; seeding is limited to project administrators) ----------
 
@@ -200,14 +243,14 @@ async function inBatches(items, size, fn) {
 // seed(projectKey, ownerAccountId, { step, offset }) -> { step, done, next?, offset?, ... }
 export async function seed(projectKey, ownerAccountId, { step = 'issues', offset = 0, carry } = {}, today = new Date().toISOString().slice(0, 10)) {
   const D = (n) => addDays(today, n);
-  if (step === 'issues') return seedIssues(projectKey, D);
+  if (step === 'issues') return seedIssues(projectKey, ownerAccountId, D);
   if (step === 'commitments') return seedCommitments(projectKey, ownerAccountId, D, carry);
   if (step === 'evaluate') return seedEvaluate(projectKey, today, offset);
   throw new Error(`unknown seed step ${step}`);
 }
 
 // Step 1: the 20 tasks, their Blocks links and the evidence comments.
-async function seedIssues(projectKey, D) {
+async function seedIssues(projectKey, me, D) {
   const existing = await demoIssues(projectKey);
   if (existing.length) {
     return { error: `Demo data already exists (${existing.length} issues); use "Clear demo data" first to reload it.` };
@@ -240,14 +283,20 @@ async function seedIssues(projectKey, D) {
   await inBatches(links, 6, ([a, b]) => jira(route`/rest/api/3/issueLink`, 'POST',
     { type: { name: 'Blocks' }, inwardIssue: { key: a }, outwardIssue: { key: b } }));
   await inBatches(EVIDENCE, 6, ([id, text]) => jira(route`/rest/api/3/issue/${key[id]}/comment`, 'POST', { body: adf(text(D)) }));
+  // Each task goes to the person playing its role (outside parties' tasks stay unassigned). A task
+  // that cannot be assigned (for example, the person lacks permission) simply stays unassigned.
+  const partner = await demoPartner(projectKey, me);
+  await inBatches(TASKS.filter((t) => !EXTERNAL.has(t.team)), 6, (t) =>
+    jira(route`/rest/api/3/issue/${key[t.id]}/assignee`, 'PUT', { accountId: playedBy(t.team, me, partner?.accountId) }).catch(() => null));
   // The keys go back to the page and come back with the next step: Jira's search index can lag a
   // few seconds behind new issues, so step 2 must not depend on finding them by search.
-  return { step: 'issues', next: 'commitments', created: Object.values(key), links: links.length, carry: { keys: key } };
+  return { step: 'issues', next: 'commitments', created: Object.values(key), links: links.length,
+    partner: partner?.displayName ?? null, carry: { keys: key } };
 }
 
 // Step 2: the commitments (each quoted in a comment on its deliverable, as if captured from it)
 // and two confirmed decisions.
-async function seedCommitments(projectKey, ownerAccountId, D, carry) {
+async function seedCommitments(projectKey, me, D, carry) {
   // Keys from step 1 (validated: must be issue keys of this project); search only as a fallback.
   const valid = (k) => typeof k === 'string' && k.startsWith(`${projectKey}-`) && /^[A-Z][A-Z0-9_]+-\d+$/.test(k);
   let key = Object.fromEntries(TASKS.map((t) => [t.id, carry?.keys?.[t.id]]).filter(([, k]) => valid(k)));
@@ -259,46 +308,48 @@ async function seedCommitments(projectKey, ownerAccountId, D, carry) {
   if (missing.length) return { error: `Demo issues missing: ${missing.join(', ')}. Clear the demo data and load it again.` };
   if ((await commitmentsForProject(projectKey)).some((c) => c.demo)) return { step: 'commitments', next: 'evaluate', offset: 0 };
 
+  const partner = (await demoPartner(projectKey, me))?.accountId ?? null;
   const now = new Date().toISOString();
   const earlier = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
   await inBatches(COMMITMENTS.map((spec, order) => ({ spec, order })), 4, async ({ spec, order }) => {
     const statement = spec.text(D);
+    const { owner, recorder, contact } = castFor(spec, me, partner);
     // History as it would have built up: recorded and confirmed a few days ago, plus an accepted
     // date change for the promises that already moved once.
-    const history = [{ type: 'created', at: earlier(4), by: ownerAccountId, via: 'captured from a Jira comment' }];
-    if (spec.confirmed) history.push({ type: 'confirmed', at: earlier(4), by: ownerAccountId, authority: 'owner' });
+    const history = [{ type: 'created', at: earlier(4), by: recorder, via: 'captured from a Jira comment' }];
+    if (spec.confirmed) history.push({ type: 'confirmed', at: earlier(4), by: owner, authority: 'owner' });
     if (spec.moved) {
-      const change = { oldDate: D(spec.moved.from), newDate: D(spec.date), reason: spec.moved.reason, proposedBy: ownerAccountId, proposedAt: earlier(2) };
-      history.push({ type: 'change_proposed', at: earlier(2), by: ownerAccountId, change },
-        { type: 'change_accepted', at: earlier(2), by: ownerAccountId, authority: 'owner', change, fromDate: D(spec.moved.from), toDate: D(spec.date) });
+      const change = { oldDate: D(spec.moved.from), newDate: D(spec.date), reason: spec.moved.reason, proposedBy: owner, proposedAt: earlier(2) };
+      history.push({ type: 'change_proposed', at: earlier(2), by: owner, change },
+        { type: 'change_accepted', at: earlier(2), by: recorder, authority: recorder === owner ? 'owner' : 'requester', change, fromDate: D(spec.moved.from), toDate: D(spec.date) });
     }
     const extra = {};
     if (spec.propose) {
       extra.pendingChange = { id: `chg-demo-${order}`, oldDate: D(spec.date), newDate: D(spec.propose.date), oldStatement: null, newStatement: null,
-        reason: spec.propose.reason, proposedBy: ownerAccountId, proposedAt: now };
-      history.push({ type: 'change_proposed', at: now, by: ownerAccountId, change: extra.pendingChange });
+        reason: spec.propose.reason, proposedBy: owner, proposedAt: now };
+      history.push({ type: 'change_proposed', at: now, by: owner, change: extra.pendingChange });
     }
     if (spec.confidence) {
       Object.assign(extra, { confidence: spec.confidence.level, confidenceNote: spec.confidence.note, confidenceUpdatedAt: now });
-      history.push({ type: 'confidence', at: now, by: ownerAccountId, level: spec.confidence.level, note: spec.confidence.note });
+      history.push({ type: 'confidence', at: now, by: owner, level: spec.confidence.level, note: spec.confidence.note });
     }
     const source = await jira(route`/rest/api/3/issue/${key[spec.on]}/comment`, 'POST', { body: adf(`Agreed: ${statement}`) });
     await putCommitment({
       id: `cmt-${randomUUID()}`, type: 'commitment', projectKey, statement, providerTeam: spec.from, recipientTeam: spec.to,
       committedDate: D(spec.date), deliverableIssueKey: key[spec.on], dependentIssueKeys: spec.waits.map((w) => key[w]),
-      ownerId: ownerAccountId, criticality: spec.crit, risk: 'unknown', lifecycle: 'open',
-      sourceRef: { kind: 'comment', issueKey: key[spec.on], id: String(source.id) }, capturedAt: earlier(4), capturedBy: ownerAccountId,
+      ownerId: owner, criticality: spec.crit, ...(contact ? { escalationContactId: contact } : {}), risk: 'unknown', lifecycle: 'open',
+      sourceRef: { kind: 'comment', issueKey: key[spec.on], id: String(source.id) }, capturedAt: earlier(4), capturedBy: recorder,
       history, ...extra, demo: true, seedOrder: order,
       ...(spec.confirmed
-        ? { confirmation: 'confirmed', confirmedBy: ownerAccountId, confirmedAt: now, authority: 'owner' }
+        ? { confirmation: 'confirmed', confirmedBy: owner, confirmedAt: now, authority: 'owner' }
         : { confirmation: 'proposed' }),
     });
   });
 
   const decision = (statement, rules) => ({
     id: `dec-${randomUUID()}`, type: 'decision', projectKey, statement, rules, status: 'active', revision: 1,
-    confirmation: 'confirmed', confirmedBy: ownerAccountId, confirmedAt: now, authority: 'owner',
-    ownerId: ownerAccountId, sourceRef: { kind: 'issue', issueKey: key.release }, capturedAt: now, demo: true,
+    confirmation: 'confirmed', confirmedBy: me, confirmedAt: now, authority: 'owner',
+    ownerId: me, sourceRef: { kind: 'issue', issueKey: key.release }, capturedAt: now, demo: true,
   });
   for (const d of [
     decision('Billing changes reach customers only after the security review is approved.', [{
