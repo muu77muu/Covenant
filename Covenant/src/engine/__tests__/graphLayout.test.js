@@ -178,4 +178,9 @@ describe('task map links without a promise on screen', () => {
     const status = Object.fromEntries(m.edges.map((e) => [e.id, e.status]));
     expect(status).toEqual({ 'A-1->A-2': 'internal', 'A-1->A-3': 'link', 'A-3->A-4': 'filtered' });
   });
+  it('draws a link marked "Not a promise" as decided, not as a gap; a promise on it still wins', () => {
+    const m = taskModel([], tasks, '2026-12-10', { context: [promise], dismissed: ['A-1>A-3', 'A-3>A-4'] });
+    const status = Object.fromEntries(m.edges.map((e) => [e.id, e.status]));
+    expect(status).toEqual({ 'A-1->A-2': 'internal', 'A-1->A-3': 'dismissed', 'A-3->A-4': 'filtered' });
+  });
 });

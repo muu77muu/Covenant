@@ -148,6 +148,11 @@ export async function dismissSuggestion(scope, id) {
   const list = await dismissedSuggestions(scope);
   if (!list.includes(id)) await kvs.set(dismissedKey(scope), [...list, id].slice(-500));
 }
+// Undoes "Not a promise": the link is suggested again, and is a gap again until a promise covers it.
+export async function undismissSuggestion(scope, id) {
+  const list = await dismissedSuggestions(scope);
+  if (list.includes(id)) await kvs.set(dismissedKey(scope), list.filter((x) => x !== id));
+}
 
 // Loops (circular dependencies) someone acknowledged: { [loopId]: { by, at, note } }. A loop stays
 // listed under Needs attention, but shows who is handling it.

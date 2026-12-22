@@ -1,5 +1,5 @@
 import api, { route } from '@forge/api';
-import { listProjects, commitmentsForProject, getCommitment, dismissSuggestion, outcomesForProject, teamLeads, setTeamLeads,
+import { listProjects, commitmentsForProject, getCommitment, dismissSuggestion, undismissSuggestion, dismissedSuggestions, outcomesForProject, teamLeads, setTeamLeads,
   loopAcks, acknowledgeLoop } from '../adapters/store.js';
 import { redact, isProjectAdmin, isTeamLeadFor } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
@@ -271,7 +271,8 @@ export function defineBoard(resolver, scopeOf) {
   resolver.define('getSuggestions', safe(async ({ context }) => {
     const projectKey = scopeOf(context);
     const { all } = await load(projectKey);
-    return { suggestions: await findSuggestions(projectKey, all) };
+    // dismissed: links marked "Not a promise", so the task map draws them as decided, not as gaps.
+    return { suggestions: await findSuggestions(projectKey, all), dismissed: await dismissedSuggestions(projectKey ?? 'global') };
   }));
 
   // Bulk capture: records the suggestions named by id, as suggested (statement, teams, owner, date),
@@ -305,11 +306,12 @@ export function defineBoard(resolver, scopeOf) {
     return { ok: true, count: ids.length };
   }));
 
-  resolver.define('dismissSuggestion', safe(async ({ payload = {}, context }) => {
-    const id = String(payload.id ?? '');
-    if (!/^[A-Z][A-Z0-9_]+-\d+>[A-Z][A-Z0-9_]+-\d+$/.test(id)) return fail('Not a suggestion id.');
-    await dismissSuggestion(scopeOf(context) ?? 'global', id);
-    return { ok: true };
+  // Undo for "Not a promise" (one link, or several from the bulk dismiss).
+  resolver.define('undismissSuggestions', safe(async ({ payload = {}, context }) => {
+    const ids = (Array.isArray(payload.ids) ? payload.ids : []).map(String)
+      .filter((id) => /^[A-Z][A-Z0-9_]+-\d+>[A-Z][A-Z0-9_]+-\d+$/.test(id)).slice(0, 200);
+    for (const id of ids) await undismissSuggestion(scopeOf(context) ?? 'global', id);
+    return { ok: true, count: ids.length };
   }));
 
   // Teamwork Graph, read side: owning team and linked code activity for the open promises due in

@@ -221,7 +221,10 @@ Not entered: Rovo agent, MCP and Marketplace bonuses.
      on an existing pair, which promises would depend on it, and whether it would close a circular
      dependency. **See on the team map / task map** switches between the two. **Record promise…** opens New commitment
      already filled in. **Record all N…** records every suggestion as suggested (each still awaits its
-     owner's confirmation; one with no due date is skipped), and **Dismiss all…** clears the list. The
+     owner's confirmation; one with no due date is skipped), and **Dismiss all…** clears the list. **Not a promise**
+     (on one suggestion) or **Dismiss all…** records the decision: the link is no longer suggested or counted, and the
+     task map draws it grey dashed instead of magenta. The message offers **Undo**, and clicking that link on the task
+     map offers **Suggest it again**. The
      **Blocks without a promise** button next to the filters highlights them all on the task map.
    - **Add a Blocks link yourself** between two demo tasks of different roles that are not linked yet
      (Jira: *Link issue → blocks*): within a minute Covenant comments on the blocking task, @mentioning its assignee, and the

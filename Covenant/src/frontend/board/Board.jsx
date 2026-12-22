@@ -29,10 +29,14 @@ const EVT = { ready: 'covenant:map-ready', data: 'covenant:map-data', select: 'c
 // changed (an empty table, a long statement). Stretching every panel to the full width keeps them
 // exactly as wide as the "Needs attention" message above.
 const FULL_WIDTH = xcss({ width: '100%', minWidth: '100%' });
-// Needs attention: a plain block (no title); its groups are split by a thin grey line a third of
-// the page wide, drawn above every group but the first.
-const ATTENTION_BOX = xcss({ width: '100%' });
-const ATTENTION_DIVIDER = xcss({ width: '33%', height: '1px', backgroundColor: 'color.background.neutral' });
+// Needs attention: a tinted block with no title, red when any promise in it is critical, yellow
+// otherwise, so its weight shows before anything is read. (A Box, not a SectionMessage: that one
+// adds its own icon, and every group heading here already has one.) Its groups are split by a
+// full-width grey line, drawn above every group but the first.
+const ATTENTION_BASE = { width: '100%', padding: 'space.200', borderRadius: 'border.radius' };
+const ATTENTION_CRITICAL = xcss({ ...ATTENTION_BASE, backgroundColor: 'color.background.danger' });
+const ATTENTION_WARNING = xcss({ ...ATTENTION_BASE, backgroundColor: 'color.background.warning' });
+const ATTENTION_DIVIDER = xcss({ width: '100%', height: '1px', backgroundColor: 'color.background.accent.gray.subtle' });
 
 const opt = (value, label) => ({ value, label });
 const URGENCY_OPTIONS = [opt('critical', 'Critical only'), opt('high', 'High or above'), opt('medium', 'Medium or above'), opt('low', 'Any score')];
@@ -60,6 +64,7 @@ export const Board = ({ adminActions }) => {
   const [details, setDetails] = useState(null);     // { c, tab }: the Details window for one commitment
   const [suggestions, setSuggestions] = useState(null); // getSuggestions: Jira Blocks links no promise covers yet
   const [suggestionError, setSuggestionError] = useState(null);   // why they could not be loaded
+  const [dismissed, setDismissed] = useState([]);   // Blocks links marked "Not a promise" ("A-1>A-2")
   const [moreOpen, setMoreOpen] = useState(false);  // the header's "More" menu
   const [preview, setPreview] = useState(null);     // a suggestion drawn on the maps before recording it
   const [previewFrom, setPreviewFrom] = useState('suggestions');   // where "Back" returns: 'suggestions' tab or the 'gaps' list
@@ -76,7 +81,7 @@ export const Board = ({ adminActions }) => {
   useEffect(() => { load(); }, []);
   // A failure is shown (not turned into "0"), so an empty list always means there are none.
   const loadSuggestions = () => invoke('getSuggestions')
-    .then((r) => { setSuggestionError(r?.error ?? null); setSuggestions(r?.error ? [] : r.suggestions ?? []); })
+    .then((r) => { setSuggestionError(r?.error ?? null); setSuggestions(r?.error ? [] : r.suggestions ?? []); setDismissed(r?.dismissed ?? []); })
     .catch((e) => { setSuggestionError(String(e?.message ?? e)); setSuggestions([]); });
   useEffect(() => { loadSuggestions(); }, []);
 
@@ -154,7 +159,7 @@ export const Board = ({ adminActions }) => {
   // Every active promise is the context, so a filter never makes a promised link look unpromised.
   const taskGraph = useMemo(() => (tasks ? layoutGraph(taskModel(previewC ? [...shown, previewC] : shown, Object.fromEntries(
     Object.entries(tasks.tasks).filter(([k]) => taskKeys.includes(k))), board?.today,
-    { context: previewC ? [...all, previewC] : all })) : null), [tasks, shown, all, previewC, taskKeys.join(',')]);
+    { context: previewC ? [...all, previewC] : all, dismissed })) : null), [tasks, shown, all, previewC, dismissed, taskKeys.join(',')]);
   const graph = mapMode === 'tasks' ? taskGraph : teamGraph;
   const taskCommitments = taskSel?.kind === 'loop'
     ? shown.filter((c) => taskSel.members.includes(c.deliverableIssueKey)
@@ -264,12 +269,27 @@ export const Board = ({ adminActions }) => {
     onDetails: (c, t = 0) => setDetails({ c, tab: t }) };
   // Actions from the Details window: close it, run the resolver, show the result on the board.
   const detailsAction = (name, payload, done) => { setDetails(null); run(name, payload, done); };
+  // "Not a promise": a decision that a Blocks link needs no promise. It is saved, stops being
+  // suggested and counted as a gap, and is drawn grey dashed on the task map. The message offers Undo,
+  // and the link's panel on the task map offers "Suggest it again" later.
+  const dismissLinks = async (ids, what) => {
+    setBusy(true); setMessage(null);
+    try {
+      const r = await invoke('dismissSuggestions', { ids });
+      setMessage(r?.error ? { type: 'error', text: r.error } : { type: 'success', undoDismiss: ids,
+        text: `${what}: no longer suggested or counted under Blocks without a promise. On the task map it is drawn grey dashed.` });
+      await loadSuggestions();
+    } catch (e) { setMessage({ type: 'error', text: String(e) }); }
+    setBusy(false);
+  };
+  const undoDismiss = (ids) => run('undismissSuggestions', { ids },
+    (r) => `${r.count === 1 ? 'The link is' : `${r.count} links are`} suggested again, and count as Blocks without a promise until a promise covers them.`);
   // Suggested promise -> New commitment form, prefilled; or dismiss it for good.
   const suggestionOpts = { busy,
     onCreate: (x) => setCreating({ fromSuggestion: true, deliverableIssueKey: x.deliverable, dependentIssueKeys: [x.waiting],
       providerTeam: x.providerTeam ?? '', recipientTeam: x.recipientTeam ?? '', statement: x.statement,
       committedDate: x.suggestedDate ?? '', ownerId: x.ownerId }),
-    onDismiss: async (x) => { await run('dismissSuggestion', { id: x.id }, () => `${x.deliverable} → ${x.waiting} will not be suggested again.`); loadSuggestions(); },
+    onDismiss: (x) => dismissLinks([x.id], `${x.deliverable} → ${x.waiting} is marked as not a promise`),
     // Draws the suggestion on the team map (blue dashed) and explains what it would change.
     // Previews on the map in view (the task map when "Blocks without a promise" is open there).
     onPreview: (x) => { setPreviewFrom(taskSel?.kind === 'gaps' ? 'gaps' : 'suggestions');
@@ -308,10 +328,7 @@ export const Board = ({ adminActions }) => {
     await load(); await loadSuggestions();
     setBusy(false);
   };
-  const dismissAll = async (list) => {
-    await run('dismissSuggestions', { ids: list.map((x) => x.id) }, (r) => `${r.count} link(s) will not be suggested again.`);
-    loadSuggestions();
-  };
+  const dismissAll = (list) => dismissLinks(list.map((x) => x.id), `${list.length} link(s) are marked as not a promise`);
   const ackLoop = (lp, clear) => run('acknowledgeLoop', { id: lp.id, clear },
     () => (clear ? 'The loop is no longer marked as handled.' : 'Marked as handled by you. It stays listed until the loop is broken.'));
   // Every commitments table: sorted and colour-coded by side; high and critical rows highlighted.
@@ -342,8 +359,9 @@ export const Board = ({ adminActions }) => {
         providerTeam: a?.team ?? null, recipientTeam: b?.team ?? null, late, suggestedDate: a?.dueDate ?? b?.dueDate ?? null,
         // (Links inside one team, and links a filtered-out promise covers, are not gaps: taskModel
         // draws them grey, so they never reach this list.)
+        // (Links marked "Not a promise" are drawn grey dashed, not magenta, so they never get here.)
         why: !a?.team || !b?.team ? 'Jira names no team or assignee for one side: set the Team field, or record the promise to name them'
-          : 'Marked as not a promise earlier, but Jira still has the link' });
+          : 'Jira has the link, but it is not suggested (one of the tasks may already be done)' });
     }
     return [...out.values()].map((x) => (x.late ? { ...x, why: `${x.why}. The blocked task will finish late.` } : x));
   })();
@@ -463,6 +481,7 @@ export const Board = ({ adminActions }) => {
     //   link / late     magenta: no promise covers it, between two roles: offer to record one
     //   internal        thin grey: both tasks are one role's, an internal step: no promise needed
     //   filtered        grey dots: a promise covers it, but the filters hide it: show that promise
+    //   dismissed       grey dashed: someone marked it "Not a promise": offer to suggest it again
     const isLink = taskSel.kind !== 'node';
     const teamOn = (k) => taskGraph?.nodes?.find((n) => n.id === k)?.team ?? '';
     const linkKind = isLink ? taskGraph?.edges?.find((e) => e.from === taskSel.from && e.to === taskSel.to)?.status : null;
@@ -472,6 +491,7 @@ export const Board = ({ adminActions }) => {
     const heading = !isLink ? `Promises on ${taskSel.id}`
       : linkKind === 'internal' ? `${taskSel.from} blocks ${taskSel.to} · within ${teamOn(taskSel.from) || 'one role'}`
         : linkKind === 'filtered' ? `${taskSel.from} blocks ${taskSel.to} · promise hidden by the filters`
+          : linkKind === 'dismissed' ? `${taskSel.from} blocks ${taskSel.to} · marked as not a promise`
           : gap ? `${taskSel.from} blocks ${taskSel.to} · no promise yet` : `${taskSel.from} blocks ${taskSel.to}`;
     mapPanel = {
       heading,
@@ -483,12 +503,17 @@ export const Board = ({ adminActions }) => {
               providerTeam: teamOn(taskSel.from), recipientTeam: teamOn(taskSel.to) })}>Record a promise for this link</Button>
           )}
           {linkKind === 'filtered' && <Button spacing="compact" onClick={() => setFilters(NO_FILTERS)}>Clear filters</Button>}
+          {linkKind === 'dismissed' && (
+            <Button spacing="compact" isDisabled={busy} onClick={() => undoDismiss([`${taskSel.from}>${taskSel.to}`])}>Suggest it again</Button>
+          )}
         </Inline>
       ),
       close: () => setTaskSel(null),
       // A filtered-out link lists the promise that covers it, so it is never mistaken for a gap.
       list: linkKind === 'filtered' ? hiddenCover : taskCommitments,
       empty: !isLink ? 'No promise between roles is recorded on this task. Use New commitment to add one.'
+        : linkKind === 'dismissed'
+          ? `Someone decided this Blocks link between ${teamOn(taskSel.from) || 'one role'} and ${teamOn(taskSel.to) || 'another'} needs no promise, so it is not counted as a gap. Jira still has the link: remove it there if it is wrong, or choose Suggest it again.`
         : linkKind === 'internal'
           ? `Both tasks belong to ${teamOn(taskSel.from) || 'the same role'}: a step inside one role, not a hand-off between roles, so it needs no promise.`
           : linkKind === 'late'
@@ -558,6 +583,7 @@ export const Board = ({ adminActions }) => {
           actions={busy ? [] : [
             ...(message.confirmId ? [<SectionMessageAction key="confirm" onClick={() => run('confirmCommitment', { id: message.confirmId },
               () => 'Confirmed. It is now tracked, scored and escalated when needed.')}>Confirm now</SectionMessageAction>] : []),
+            ...(message.undoDismiss ? [<SectionMessageAction key="undo" onClick={() => undoDismiss(message.undoDismiss)}>Undo</SectionMessageAction>] : []),
             <SectionMessageAction key="dismiss" onClick={() => setMessage(null)}>Dismiss</SectionMessageAction>,
           ]}>
           <Text>{message.text}</Text>
@@ -583,9 +609,9 @@ export const Board = ({ adminActions }) => {
           {/* Needs attention: grouped by what the person has to do, one tidy row per item (the
               issue and teams on the first line, the detail below in small text, the action on the right). */}
           {(hot.length > 0 || loops.length > 0 || toDecide.length > 0 || toConfirm.length > 0 || overloaded.length > 0) && (
-            // No title or message box: each group heading carries its own exclamation mark, and a
-            // short grey line separates the groups (Divider, below), so the list reads as one block.
-            <Box xcss={ATTENTION_BOX}>
+            // No title: each group heading carries its own exclamation mark, the tint says how
+            // serious the whole list is, and a grey line separates the groups.
+            <Box xcss={hot.some((c) => c.urgency.level === 'critical') ? ATTENTION_CRITICAL : ATTENTION_WARNING}>
               <Stack space="space.200">
                 {toDecide.length > 0 && (
                   <AttentionGroup first={firstGroup === 'decide'} title={`Changes waiting for your answer (${toDecide.length})`}>
@@ -874,7 +900,7 @@ export const Board = ({ adminActions }) => {
                     </Button>
                     <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming({ onClick: () => dismissAll(suggestions),
                       confirm: { title: `Dismiss all ${suggestions.length} suggestions?`, label: 'Dismiss all',
-                        text: 'They are marked as not promises and are not suggested again. The Jira links stay as they are.' } })}>
+                        text: 'They are marked as not promises: no longer suggested or counted as Blocks without a promise, and drawn grey dashed on the task map. The Jira links stay as they are, and you can undo it.' } })}>
                       Dismiss all…
                     </Button>
                   </ButtonGroup>
@@ -888,7 +914,7 @@ export const Board = ({ adminActions }) => {
                 {!suggestions ? <Spinner size="small" label="Looking for Blocks links in Jira" /> : (
                   <DynamicTable head={suggestionHead} label="Suggested promises" rowsPerPage={15}
                     rows={suggestions.map((sg) => suggestionRow(sg, suggestionOpts))}
-                    emptyView={<Text>No uncovered hand-offs: every Blocks link between teams in scope has a promise, or was dismissed.</Text>} />
+                    emptyView={<Text>No uncovered hand-offs: every Blocks link between teams in scope has a promise, or was marked as not a promise.</Text>} />
                 )}
               </Stack>
               </Box>
@@ -1070,7 +1096,7 @@ const evidenceSummary = (r) => {
 // ---------- Needs attention layout ----------
 // One group: a bold heading with its count, then its rows.
 // The exclamation mark beside it is the warning one, or the red critical one when the group holds
-// a critical promise. Every group but the first starts with a short grey line (first = true skips
+// a critical promise. Every group but the first starts with a full-width grey line (first = true skips
 // it), so the groups stay apart without boxing each one.
 const AttentionGroup = ({ title, critical = false, first = false, children }) => (
   <Stack space="space.075">

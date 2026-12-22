@@ -30,7 +30,8 @@ const SVG = 'http://www.w3.org/2000/svg';
 const LABEL = { critical: 'Critical', breached: 'Breached', at_risk: 'At risk', proposed: 'Awaiting confirmation',
   preview: 'Suggested (preview)', on_track: 'On track', delivered: 'Delivered',
   link: 'Blocks link, no promise', late: 'Blocks link, no promise; the blocked task finishes late',
-  internal: 'Blocks link within one team', filtered: 'Blocks link; its promise is hidden by the filters' };
+  internal: 'Blocks link within one team', filtered: 'Blocks link; its promise is hidden by the filters',
+  dismissed: 'Blocks link, marked as not a promise' };
 const BIG_HEAD = new Set(['critical', 'breached', 'at_risk']);   // arrowheads that need to be seen
 const GAP = new Set(['link', 'late']);                           // Blocks links no promise covers
 const ARROW_STATUSES = Object.keys(LABEL);
@@ -210,6 +211,7 @@ function legendPanel(parent, mode) {
     sample(boxes, 'No promise, late', lineSample('late'), 'thicker: the same gap, and B will finish after its due date');
     sample(boxes, 'Within one team', lineSample('internal'), 'thin grey: both tasks are the same team\'s, an internal step, not a promise between teams');
     sample(boxes, 'Promise filtered out', lineSample('filtered'), 'grey dots: a promise covers this link, but the filters hide it');
+    sample(boxes, 'Not a promise', lineSample('dismissed'), 'grey dashed: someone decided this link needs no promise, so it is not a gap');
   }
   const loopSec = section('Circular dependencies');
   sample(loopSec, 'Shaded frame', (svg) => { el('rect', { x: 3, y: 1, width: 28, height: 14, rx: 4, class: 'frame mini-frame' }, svg); },
@@ -297,6 +299,7 @@ function draw(data = {}) {
         // needed, or one hidden by the filters) is never read as a gap; only magenta ones are gaps.
         : `${e.fromName} blocks ${e.toName}\n${LABEL[st.status] ?? ''}`
           + `${st.status === 'internal' ? ': a step inside one role, no promise needed' : ''}`
+          + `${st.status === 'dismissed' ? ': someone decided it needs no promise, so it is not a gap' : ''}`
           + `${st.status === 'late' ? `\n${e.toName} will finish after its due date` : ''}`);
       // A Blocks link no promise covers says so on the arrow (task map).
       if (GAP.has(st.status) && st.labelX !== undefined) {

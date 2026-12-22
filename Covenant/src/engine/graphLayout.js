@@ -129,7 +129,10 @@ export function teamOfTask(key, task, commitments, knownTeams) {
 //   link / late  no promise covers it, between two teams (a gap; late = the blocked task runs late)
 //   internal     both tasks belong to the same team: an internal step, not a promise between teams
 //   filtered     a promise covers it, but the filters hide that promise
-export function taskModel(commitments, tasks, today, { context = commitments } = {}) {
+//   dismissed    someone marked it "Not a promise" (dismissed: ["A-1>A-2", ...]): a decision that no
+//                promise is needed, so it is no longer a gap
+export function taskModel(commitments, tasks, today, { context = commitments, dismissed = [] } = {}) {
+  const notPromise = new Set(dismissed);
   const keys = new Set(Object.keys(tasks));
   const knownTeams = [...new Set(context.flatMap((c) => { const t = teamsOf(c); return [t.provider.name, t.recipient.name]; }))];
   // How late each task will finish, from the risk engine's downstream impact.
@@ -184,6 +187,7 @@ export function taskModel(commitments, tasks, today, { context = commitments } =
   const teamOf = Object.fromEntries(nodes.map((n) => [n.id, n.team]));
   const bare = (e) => {
     if (covered.has(`${e.from}>${e.to}`)) return 'filtered';
+    if (notPromise.has(`${e.from}>${e.to}`)) return 'dismissed';
     if (teamOf[e.from] && teamKey(teamOf[e.from]) === teamKey(teamOf[e.to])) return 'internal';
     return late[e.to] ? 'late' : 'link';
   };
