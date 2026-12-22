@@ -38,7 +38,8 @@ export function suggestCommitments(issues, commitments, dismissed = []) {
       if (ta && tb && ta !== tb) why = `${ta} blocks ${tb}`;
       else if (a.projectKey && b.projectKey && a.projectKey !== b.projectKey) why = `crosses projects ${a.projectKey} → ${b.projectKey}`;
       else if (!ta && !tb && a.assignee && b.assignee && a.assignee.accountId !== b.assignee.accountId) {
-        why = `${a.assignee.displayName} blocks ${b.assignee.displayName}`;
+        // Roles are never replaced by a person's name: the wording asks for the role instead.
+        why = 'different assignees, and Jira names no role for either task';
       }
       if (!why) continue;                                   // same team: an internal step, not a promise
       out.push({
@@ -49,8 +50,8 @@ export function suggestCommitments(issues, commitments, dismissed = []) {
         // waiting issue is due.
         suggestedDate: a.dueDate ?? b.dueDate ?? null,
         waitingDue: b.dueDate ?? null,
-        statement: `${ta ?? a.assignee?.displayName ?? 'The providing team'} will deliver ${a.key} (${a.summary}) by `
-          + `${a.dueDate ?? b.dueDate ?? 'the agreed date'}, so ${tb ?? 'the waiting team'} can continue ${b.key}.`,
+        statement: `${ta ?? 'The providing role'} will deliver ${a.key} (${a.summary}) by `
+          + `${a.dueDate ?? b.dueDate ?? 'the agreed date'}, so ${tb ?? 'the waiting role'} can continue ${b.key}.`,
       });
     }
   }

@@ -16,6 +16,28 @@ export const teamKey = (name) => String(name ?? '').trim().toLowerCase();
 // Label-safe form of a team name, for "team-<slug>" Jira labels (Jira labels cannot contain spaces).
 export const teamSlug = (name) => String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
+// Generic roles in a development team. A task labelled "team-<role>" (for example
+// team-frontend-developer) belongs to that role even before any promise names it, so the board, the
+// maps and the suggestions show the role, never a person's name.
+export const GENERIC_ROLES = ['Product manager', 'Product owner', 'Designer', 'Tech lead', 'Engineering manager',
+  'Backend developer', 'Frontend developer', 'Full-stack developer', 'Mobile developer', 'QA engineer',
+  'DevOps engineer', 'Site reliability engineer', 'Data engineer', 'Security engineer', 'Support engineer', 'Scrum master'];
+const ACRONYMS = new Set(['qa', 'ui', 'ux', 'api', 'sre', 'it', 'ml', 'ai']);
+
+// The role (team) a set of Jira labels names, or null: a "team-<slug>" label matched against the
+// teams promises already use, then the generic roles, else the label read back as words
+// ("team-data-platform" -> "Data platform").
+export function roleFromLabels(labels, knownTeams = []) {
+  const slugs = (labels ?? []).filter((l) => typeof l === 'string' && l.startsWith('team-')).map((l) => l.slice(5)).filter(Boolean);
+  if (!slugs.length) return null;
+  for (const list of [knownTeams, GENERIC_ROLES]) {
+    const hit = list.find((t) => t && slugs.includes(teamSlug(t)));
+    if (hit) return hit;
+  }
+  const words = slugs[0].split('-').filter(Boolean).map((w) => (ACRONYMS.has(w) ? w.toUpperCase() : w));
+  return words.length ? words[0].charAt(0).toUpperCase() + words[0].slice(1) + (words.length > 1 ? ` ${words.slice(1).join(' ')}` : '') : null;
+}
+
 const clean = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 // Resolves both teams of a commitment, with where each name came from. The provider falls back to
@@ -45,6 +67,18 @@ export function statusOf(c) {
   return 'on_track';
 }
 export const STATUSES = ['on_track', 'at_risk', 'breached', 'delivered', 'proposed'];
+
+// The one rule for the two warnings, used by the map, the board and the issue panel alike:
+//   'critical' (red circle):     the date passed without delivery, or the promise is at risk AND its
+//                                urgency is critical
+//   'at_risk'  (yellow triangle): at risk, urgency below critical
+//   null:                        no warning (on track, delivered or not confirmed yet), whatever the
+//                                urgency score; a high score on a healthy promise only makes it bold
+export function alertFrom(status, urgencyLevel) {
+  if (status === 'breached' || (status === 'at_risk' && urgencyLevel === 'critical')) return 'critical';
+  return status === 'at_risk' ? 'at_risk' : null;
+}
+export const alertOf = (c) => alertFrom(statusOf(c), c.urgency?.level);
 const emptyCounts = () => Object.fromEntries([...STATUSES.map((s) => [s, 0]), ['total', 0]]);
 
 // Commitments whose deliverable is affected by another commitment's deliverable (through Blocks
@@ -110,10 +144,10 @@ export function buildTeamMap(commitments) {
 
   const chains = chainsOf(listed).map(({ upstream, downstream, viaIssueKey }) => ({
     upstream: { id: upstream.id, team: teamsOf(upstream).provider.name, deliverableIssueKey: upstream.deliverableIssueKey,
-      status: statusOf(upstream), statement: upstream.statement },
+      status: statusOf(upstream), urgency: upstream.urgency?.level ?? null, statement: upstream.statement },
     downstream: { id: downstream.id, team: teamsOf(downstream).provider.name,
       recipient: teamsOf(downstream).recipient.name, deliverableIssueKey: downstream.deliverableIssueKey,
-      status: statusOf(downstream), statement: downstream.statement },
+      status: statusOf(downstream), urgency: downstream.urgency?.level ?? null, statement: downstream.statement },
     viaIssueKey,
   }));
 
@@ -269,7 +303,7 @@ export function overloadedTeams(commitments, today, { window = 14, dueSoon: minD
 }
 
 export const NO_FILTERS = Object.freeze({
-  team: null, statuses: [], minUrgency: null, due: null, search: '', project: null, includeProposed: true, inLoop: false,
+  team: null, statuses: [], minUrgency: null, due: null, search: '', project: null, includeProposed: true, includeDelivered: true, inLoop: false,
   owner: null, changePending: false, recordedBy: null,
 });
 
@@ -281,6 +315,7 @@ export const NO_FILTERS = Object.freeze({
 //   search:          text found in the statement, an issue key, or a team name
 //   project:         project key
 //   includeProposed: false hides commitments that are not confirmed yet
+//   includeDelivered: false hides commitments that are already delivered
 //   inLoop:          true keeps only promises inside a loop (circular dependency) between teams
 //   owner:           account id; keeps the promises this person owns ("My promises")
 //   changePending:   true keeps promises with a proposed change waiting for an answer
@@ -299,6 +334,7 @@ export function filterCommitments(commitments, filters = NO_FILTERS, today = new
     if (f.recordedBy && (c.capturedBy !== f.recordedBy || c.ownerId === f.recordedBy)) return false;
     const status = statusOf(c);
     if (!f.includeProposed && status === 'proposed') return false;
+    if (!f.includeDelivered && status === 'delivered') return false;
     if (f.statuses?.length && !f.statuses.includes(status)) return false;
     if (f.project && c.projectKey !== f.project) return false;
     const { provider, recipient } = teamsOf(c);
@@ -322,5 +358,5 @@ export function filterCommitments(commitments, filters = NO_FILTERS, today = new
 export const activeFilterCount = (filters) => {
   const f = { ...NO_FILTERS, ...filters };
   return [f.team, f.statuses?.length, f.minUrgency, f.due, String(f.search ?? '').trim(), f.project,
-    f.includeProposed === false, f.inLoop, f.owner, f.changePending, f.recordedBy].filter(Boolean).length;
+    f.includeProposed === false, f.includeDelivered === false, f.inLoop, f.owner, f.changePending, f.recordedBy].filter(Boolean).length;
 };

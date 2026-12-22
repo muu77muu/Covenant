@@ -14,7 +14,7 @@ export async function approve(interventionId, accountId) {
   if (!iv) return { error: 'unknown intervention' };
   if (iv.status !== 'proposed') return { error: `intervention is ${iv.status}` };
   const c = await getCommitment(iv.commitmentId);
-  if (!c) return { error: 'commitment no longer exists' };
+  if (!c || c.archived) return { error: 'commitment no longer exists' };
   const targets = [c.deliverableIssueKey, ...(iv.change.affectedIssueKeys ?? [])];
   for (const k of targets) if (!(await userCanEdit(k))) return { error: `no edit permission on ${k}` };
 

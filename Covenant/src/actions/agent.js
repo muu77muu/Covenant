@@ -1,5 +1,5 @@
 import { listProjects, commitmentsForProject, getCommitment, putCommitment, recordsForIssue, loopAcks } from '../adapters/store.js';
-import { redact, isProjectAdmin } from '../adapters/permissions.js';
+import { redact, isProjectAdmin, hasAuthority } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { nudgeOwner } from '../triggers/notify.js';
 import { proposeChangeCore, decideChangeCore, setConfidenceCore } from './changes.js';
@@ -123,8 +123,8 @@ export async function attentionCore({ projectKey } = {}, accountId) {
 export async function confirmCommitmentCore(c, accountId) {
   if (c.confirmation === 'confirmed') return { ok: true, message: 'Already confirmed.' };
   const delegate = c.ownerId !== accountId;
-  if (delegate && !(await isProjectAdmin(c.projectKey))) {
-    throw new Error('only the owner of the promise or a project administrator can confirm it');
+  if (delegate && !(await hasAuthority(c, accountId))) {
+    throw new Error('only the owner of the promise, a lead of one of its teams or a project administrator can confirm it');
   }
   Object.assign(c, { confirmation: 'confirmed', confirmedBy: accountId, confirmedAt: new Date().toISOString(),
     authority: delegate ? 'delegate' : 'owner' });

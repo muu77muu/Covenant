@@ -1,13 +1,15 @@
 import api, { route } from '@forge/api';
 import { teamFieldId, teamFromField, resolvedOn } from './jira.js';
 
-// Jira issue search AS THE USER (JQL), returning the few fields the board, the New commitment form,
-// the suggestions and the Rovo agent need. Only issues the person can see come back.
-export async function searchIssues(jql, max) {
+// Jira issue search (JQL), returning the few fields the board, the New commitment form and the
+// suggestions need. As the user by default, so only issues the person can see come back; 'app' only
+// for background jobs with no person behind them (the new-link prompt), whose output names no
+// more than the two linked issues.
+export async function searchIssues(jql, max, as = 'user') {
   const teamField = await teamFieldId();
   const fields = ['summary', 'duedate', 'status', 'assignee', 'project', 'timeestimate', 'labels', 'resolutiondate', 'issuelinks',
     'statuscategorychangedate', ...(teamField ? [teamField] : [])].join(',');
-  const res = await api.asUser().requestJira(route`/rest/api/3/search/jql?${new URLSearchParams({ jql, fields, maxResults: String(max) })}`);
+  const res = await (as === 'app' ? api.asApp() : api.asUser()).requestJira(route`/rest/api/3/search/jql?${new URLSearchParams({ jql, fields, maxResults: String(max) })}`);
   if (!res.ok) return [];
   return ((await res.json()).issues ?? []).map(({ key, fields: f }) => ({
     key, summary: f.summary, dueDate: f.duedate ?? null, status: f.status?.name ?? null, projectKey: f.project?.key,

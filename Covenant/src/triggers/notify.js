@@ -129,3 +129,16 @@ export async function postChangeSetSummary(rootIssueKey, result, deciderId, noti
   if (who.length) blocks.push(para(text('For: '), ...who.flatMap((id, i) => [...(i ? [text(', ')] : []), mention(id)])));
   return postComment(rootIssueKey, { type: 'doc', version: 1, content: blocks });
 }
+
+// A new Jira Blocks link between two teams that no promise covers (triggers/linkPrompt.js): asks the
+// blocking task's assignee, on that task, to record the promise, and tells the waiting task's
+// assignee. The issue panel on this task already has the promise filled in, one click to record.
+//   s: a suggestion (engine/suggest.js)
+export async function promptForPromise(s, waitingAssigneeId) {
+  const owner = s.ownerId ? [mention(s.ownerId), text(' ')] : [];
+  const waiting = waitingAssigneeId && waitingAssigneeId !== s.ownerId ? [text(' '), mention(waitingAssigneeId), text(' is waiting on it.')] : [];
+  return postComment(s.deliverable, doc(...owner,
+    text(`Covenant: ${s.deliverable} now blocks ${s.waiting} (${s.why}), and no promise covers it yet. `
+      + `Open the Covenant panel on this issue: the promise is filled in (${s.providerTeam ?? 'your team'} → ${s.recipientTeam ?? 'the waiting team'}`
+      + `${s.suggestedDate ? `, by ${s.suggestedDate}` : ''}). Check it and record it, or mark it as not a promise.`), ...waiting));
+}

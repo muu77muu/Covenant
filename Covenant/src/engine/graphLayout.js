@@ -21,10 +21,17 @@
 //     so arrowheads meet boxes square on. Arrows that point backwards (cycles) run along a channel
 //     under the drawing, through the gaps between columns.
 
-import { buildTeamMap, loopsOf, statusOf, teamsOf, teamSlug } from './teams.js';
+import { alertFrom, buildTeamMap, loopsOf, roleFromLabels, statusOf, teamKey, teamsOf } from './teams.js';
 
-// Worst first: an arrow takes the colour of its most troubled commitment.
-export const SEVERITY = ['breached', 'at_risk', 'proposed', 'on_track', 'delivered'];
+// Worst first: an arrow takes the colour of its most troubled commitment. On the maps, 'critical'
+// replaces 'breached' and the critical at-risk promises (alertFrom in teams.js), so an arrow is red
+// exactly when its promises carry the red circle and yellow exactly when they carry the triangle.
+// 'preview' is a suggested promise drawn while its suggestion is being previewed.
+export const SEVERITY = ['critical', 'breached', 'at_risk', 'proposed', 'preview', 'on_track', 'delivered'];
+export const PREVIEW_ID = '__preview';
+// The colour class of one promise on a map.
+export const mapStatus = (c) => (c.id === PREVIEW_ID ? 'preview'
+  : alertFrom(c.status, c.urgency?.level) === 'critical' ? 'critical' : c.status);
 export const worstStatus = (counts) => SEVERITY.find((s) => (counts?.[s] ?? 0) > 0) ?? 'on_track';
 
 export const GEOMETRY = Object.freeze({
@@ -41,7 +48,6 @@ const shorten = (s, n) => (s && s.length > n ? `${s.slice(0, n - 1)}…` : s ?? 
 // segments on a box's edges. Arrows enter a box on the left and leave on the right, so the left
 // edge shows the promises it waits on and the right edge the promises it makes (or delivers).
 const mixOf = (statuses) => SEVERITY.map((st) => [st, statuses.filter((x) => x === st).length]).filter(([, n]) => n);
-const countsMix = (counts) => SEVERITY.map((st) => [st, counts?.[st] ?? 0]).filter(([, n]) => n);
 
 // The promises between two boxes become one arrow ("strand") per status, worst first: nothing is
 // absorbed into another colour. An arrow carrying several promises of the same status gets a count
@@ -62,10 +68,16 @@ function strandsByStatus(id, list) {
 // Team map model from commitments (already filtered by the page).
 export function graphModel(commitments) {
   const map = buildTeamMap(commitments);
+  // Each promise gets its map colour class once; boxes and arrows both use it.
+  for (const e of map.edges) for (const c of e.commitments) c.status = mapStatus(c);
   const hotByTeam = {};
+  const owesBy = {};   // team key -> map statuses of the promises it owes (right edge)
+  const owedBy = {};   // team key -> map statuses of the promises it waits on (left edge)
   for (const e of map.edges) {
     for (const c of e.commitments) {
       if (HOT.includes(c.urgency?.level)) (hotByTeam[e.from.trim().toLowerCase()] ??= []).push(c.urgency.level);
+      (owesBy[e.from.trim().toLowerCase()] ??= []).push(c.status);
+      (owedBy[e.to.trim().toLowerCase()] ??= []).push(c.status);
     }
   }
   const nodes = map.teams.map((t) => {
@@ -74,8 +86,11 @@ export function graphModel(commitments) {
       id: t.key, name: t.name, kind: 'team',
       owes: t.owes.total, owesTroubled, owed: t.owed.total, owedTroubled: t.owed.at_risk + t.owed.breached,
       status: worstStatus(t.owes.total ? t.owes : t.owed),
-      leftMix: countsMix(t.owed), rightMix: countsMix(t.owes),   // left: waits on; right: owes
+      leftMix: mixOf(owedBy[t.key] ?? []), rightMix: mixOf(owesBy[t.key] ?? []),   // left: waits on; right: owes
       hot: (hotByTeam[t.key] ?? []).length, hotLevel: hottest(hotByTeam[t.key] ?? []),
+      // the warnings on the box, by the same rule as the arrows: promises it owes
+      critical: (owesBy[t.key] ?? []).filter((x) => x === 'critical').length,
+      atRisk: (owesBy[t.key] ?? []).filter((x) => x === 'at_risk').length,
       lines: [
         { text: shorten(t.name, 22), cls: 'name' },
         // same order as the coloured edges: waits on (left) · owes (right)
@@ -86,7 +101,7 @@ export function graphModel(commitments) {
   const keyOf = (name) => map.teams.find((t) => t.name === name)?.key ?? String(name).trim().toLowerCase();
   const edges = map.edges.map((e) => ({
     id: e.key, from: keyOf(e.from), to: keyOf(e.to), fromName: e.from, toName: e.to,
-    total: e.counts.total, troubled: e.counts.at_risk + e.counts.breached, counts: e.counts,
+    total: e.counts.total, troubled: e.commitments.filter((c) => ['critical', 'breached', 'at_risk'].includes(c.status)).length, counts: e.counts,
     status: worstStatus(e.counts), nextDue: e.nextDue, mostUrgent: e.mostUrgent,
     hotLevel: hottest(e.commitments.map((c) => c.urgency?.level ?? 'none')),
     strands: strandsByStatus(e.key, e.commitments),   // buildTeamMap already gives each its status
@@ -98,8 +113,7 @@ export function graphModel(commitments) {
 // else the providing team of a commitment it delivers.
 export function teamOfTask(key, task, commitments, knownTeams) {
   if (task?.team) return task.team;
-  const labels = new Set(task?.labels ?? []);
-  const byLabel = knownTeams.find((t) => labels.has(`team-${teamSlug(t)}`));
+  const byLabel = roleFromLabels(task?.labels, knownTeams);
   if (byLabel) return byLabel;
   const c = commitments.find((x) => x.deliverableIssueKey === key);
   return c ? teamsOf(c).provider.name : null;
@@ -108,13 +122,22 @@ export function teamOfTask(key, task, commitments, knownTeams) {
 // Task map model.
 //   commitments: filtered commitments; their deliverables and waiting issues are the tasks shown
 //   tasks: { [key]: { summary, dueDate, status, resolved, blocks: [key], team, labels } } from Jira
-export function taskModel(commitments, tasks, today) {
+//   context: every active commitment, whatever the filters. Teams, lateness and "is this link
+//            promised?" are read from it, so a filter never makes a promised link look unpromised
+//            or a task's team unknown.
+// A Blocks link with no promise on screen is drawn as one of:
+//   link / late  no promise covers it, between two teams (a gap; late = the blocked task runs late)
+//   internal     both tasks belong to the same team: an internal step, not a promise between teams
+//   filtered     a promise covers it, but the filters hide that promise
+export function taskModel(commitments, tasks, today, { context = commitments } = {}) {
   const keys = new Set(Object.keys(tasks));
-  const knownTeams = [...new Set(commitments.flatMap((c) => { const t = teamsOf(c); return [t.provider.name, t.recipient.name]; }))];
+  const knownTeams = [...new Set(context.flatMap((c) => { const t = teamsOf(c); return [t.provider.name, t.recipient.name]; }))];
   // How late each task will finish, from the risk engine's downstream impact.
   const late = {};
-  for (const c of commitments) for (const i of c.impact ?? []) if ((i.days ?? 0) > 0) late[i.issueKey] = Math.max(late[i.issueKey] ?? 0, i.days);
+  for (const c of context) for (const i of c.impact ?? []) if ((i.days ?? 0) > 0) late[i.issueKey] = Math.max(late[i.issueKey] ?? 0, i.days);
+  const covered = new Set(context.flatMap((c) => (c.dependentIssueKeys ?? []).map((d) => `${c.deliverableIssueKey}>${d}`)));
   const delivering = (k) => commitments.filter((c) => c.deliverableIssueKey === k);
+  const colourOf = (c) => mapStatus({ id: c.id, status: statusOf(c), urgency: c.urgency });
 
   const nodes = [...keys].map((k) => {
     const t = tasks[k];
@@ -124,11 +147,13 @@ export function taskModel(commitments, tasks, today) {
     const lateBy = late[k] ?? 0;
     const status = own.length ? worstStatus(Object.fromEntries(own.map((c) => [statusOf(c), 1])))
       : t.resolved ? 'delivered' : (lateBy || overdue) ? 'at_risk' : 'task';
-    const team = teamOfTask(k, t, commitments, knownTeams);
+    const team = teamOfTask(k, t, context, knownTeams);
     return {
       id: k, name: k, kind: 'task', w: 200, h: 62, status, team, summary: t.summary, dueDate: t.dueDate,
-      leftMix: mixOf(commitments.filter((c) => (c.dependentIssueKeys ?? []).includes(k)).map(statusOf)),   // waits on
-      rightMix: mixOf(own.map(statusOf)),                                                                // delivers
+      critical: own.filter((c) => colourOf(c) === 'critical').length,   // warnings: promises it delivers
+      atRisk: own.filter((c) => colourOf(c) === 'at_risk').length,
+      leftMix: mixOf(commitments.filter((c) => (c.dependentIssueKeys ?? []).includes(k)).map(colourOf)),   // waits on
+      rightMix: mixOf(own.map(colourOf)),                                                                 // delivers
       hot: levels.filter((l) => HOT.includes(l)).length, hotLevel: hottest(levels),
       lines: [
         { text: shorten(`${k}${team ? ` · ${team}` : ''}`, 26), cls: 'name' },
@@ -151,18 +176,24 @@ export function taskModel(commitments, tasks, today) {
     for (const d of c.dependentIssueKeys ?? []) {
       if (!keys.has(c.deliverableIssueKey) || !keys.has(d)) continue;
       const t = teamsOf(c);
-      edge(c.deliverableIssueKey, d).strands.push({ id: c.id, status: statusOf(c), urgency: c.urgency ?? null,
+      edge(c.deliverableIssueKey, d).strands.push({ id: c.id, status: colourOf(c), urgency: c.urgency ?? null,
         statement: c.statement, deliverableIssueKey: c.deliverableIssueKey, committedDate: c.committedDate,
         teams: `${t.provider.name} → ${t.recipient.name}` });
     }
   }
+  const teamOf = Object.fromEntries(nodes.map((n) => [n.id, n.team]));
+  const bare = (e) => {
+    if (covered.has(`${e.from}>${e.to}`)) return 'filtered';
+    if (teamOf[e.from] && teamKey(teamOf[e.from]) === teamKey(teamOf[e.to])) return 'internal';
+    return late[e.to] ? 'late' : 'link';
+  };
   return {
     nodes,
     edges: [...edges.values()].map((e) => {
       const strands = e.strands.length ? strandsByStatus(e.id, e.strands)
-        : [{ id: e.id, status: late[e.to] ? 'late' : 'link', count: 0, urgency: null }];
+        : [{ id: e.id, status: bare(e), count: 0, urgency: null }];
       return { ...e, strands, total: e.strands.length, status: strands[0].status,
-        troubled: e.strands.filter((x) => x.status === 'at_risk' || x.status === 'breached').length,
+        troubled: e.strands.filter((x) => ['critical', 'breached', 'at_risk'].includes(x.status)).length,
         hotLevel: hottest(e.strands.map((x) => x.urgency?.level ?? 'none')) };
     }),
   };

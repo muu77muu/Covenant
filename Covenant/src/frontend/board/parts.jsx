@@ -1,7 +1,8 @@
 import React from 'react';
 import { Button, ButtonGroup, Inline, Link, Lozenge, Stack, Text, User } from '@forge/react';
-import { teamsOf, statusOf } from '../../engine/teams.js';
+import { alertFrom, teamsOf, statusOf } from '../../engine/teams.js';
 import { describeReason } from '../../engine/risk.js';
+import { AtRiskIcon, CriticalIcon } from '../icons.jsx';
 
 // Display pieces shared by the board's tabs.
 
@@ -15,13 +16,37 @@ export const STATUS = {
 export const STATUS_ORDER = ['breached', 'at_risk', 'proposed', 'on_track', 'delivered'];
 const URGENCY = { critical: 'removed', high: 'moved', medium: 'inprogress', low: 'default', none: 'default' };
 
-export const StatusLozenge = ({ status }) => {
+const capital = (x) => `${x.charAt(0).toUpperCase()}${x.slice(1)}`;
+// Status, with the warning symbol of the one rule shared with the map (alertFrom in engine/teams.js):
+//   red circle      critical: breached, or at risk with critical urgency (labelled "Critical")
+//   orange triangle at risk, urgency below critical
+// Other statuses carry no symbol, whatever their urgency score.
+export const StatusLozenge = ({ status, urgency }) => {
+  const alert = alertFrom(status, urgency?.level ?? urgency);
   const s = STATUS[status] ?? STATUS.on_track;
-  return <Lozenge appearance={s.appearance}>{s.label}</Lozenge>;
+  if (alert === 'critical') {
+    return (
+      <Inline space="space.050" alignBlock="center">
+        <CriticalIcon />
+        <Lozenge appearance="removed" isBold>{status === 'breached' ? 'Breached' : 'Critical'}</Lozenge>
+      </Inline>
+    );
+  }
+  const lozenge = <Lozenge appearance={s.appearance}>{s.label}</Lozenge>;
+  return alert === 'at_risk' ? <Inline space="space.050" alignBlock="center"><AtRiskIcon />{lozenge}</Inline> : lozenge;
 };
+// Sort key for the status column: critical first, then the usual order.
+export const statusRank = (c) => (alertFrom(statusOf(c), c.urgency?.level) === 'critical' ? -1 : STATUS_ORDER.indexOf(statusOf(c)));
+// Urgency level and score ("Critical 82"). No symbol: the symbols belong to the status.
 export const UrgencyLozenge = ({ u }) => (u && u.level !== 'none'
-  ? <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>{`${u.level} ${u.score}`}</Lozenge>
+  ? <Lozenge appearance={URGENCY[u.level] ?? 'default'} isBold={u.level === 'critical'}>{`${capital(u.level)} ${u.score}`}</Lozenge>
   : <Text>–</Text>);
+// The criticality someone set on a promise (how much it matters), shown only when high or critical.
+export const CriticalityLozenge = ({ level }) => (['high', 'critical'].includes(level)
+  ? <Lozenge appearance={level === 'critical' ? 'removed' : 'moved'}>{`${capital(level)} criticality`}</Lozenge> : null);
+// Which side of a promise the person (or the selected team) is on: blue = owes it, teal = is owed it.
+export const DIRECTION = { owes: { label: 'Owes', appearance: 'accent-blue', rank: 0 },
+  owed: { label: 'Owed', appearance: 'accent-teal', rank: 1 }, other: { label: '', appearance: 'default', rank: 2 } };
 export const issueLink = (key) => <Link key={key} href={`/browse/${key}`}>{key}</Link>;
 const n = (x) => (x ? String(x) : '–');
 
@@ -37,7 +62,8 @@ export const reasonsOf = (c) => {
 // ---------- commitments table ----------
 // DynamicTable sorts by each cell's `key`, so sortable cells carry their sort value there.
 
-export const commitmentHead = (showProject) => ({ cells: [
+export const commitmentHead = (showProject, directionLabel) => ({ cells: [
+  ...(directionLabel ? [{ key: 'direction', content: directionLabel, isSortable: true }] : []),
   { key: 'urgency', content: 'Urgency', isSortable: true },
   { key: 'status', content: 'Status', isSortable: true },
   { key: 'statement', content: 'Commitment' },
@@ -67,15 +93,18 @@ const graphNote = (ev) => {
     a.builds ? `${a.builds} build(s)` : null].filter(Boolean).join(', ')}`;
 };
 
-export const commitmentRow = (c, { showProject, busy, onConfirm, onReevaluate, onDetails }) => {
+export const commitmentRow = (c, { showProject, busy, onConfirm, onReevaluate, onDetails, directionOf }) => {
   const status = statusOf(c);
   const { provider, recipient } = teamsOf(c);
   const slip = c.forecastDate && c.committedDate && c.forecastDate > c.committedDate;
+  const dir = directionOf ? DIRECTION[directionOf(c)] : null;
   return { key: c.id, cells: [
+    ...(dir ? [{ key: dir.rank, content: dir.label ? <Lozenge appearance={dir.appearance}>{dir.label}</Lozenge> : <Text>–</Text> }] : []),
     { key: c.urgency?.score ?? -1, content: <UrgencyLozenge u={c.urgency} /> },
-    { key: STATUS_ORDER.indexOf(status), content: (
+    { key: statusRank(c), content: (
       <Stack space="space.050">
-        <StatusLozenge status={status} />
+        <StatusLozenge status={status} urgency={c.urgency} />
+        {c.sourceMissing && <Lozenge>Source deleted</Lozenge>}
         {c.pendingChange && <Lozenge appearance="new">Change proposed</Lozenge>}
       </Stack>
     ) },
@@ -155,9 +184,9 @@ export const chainHead = { cells: [
 ] };
 export const chainRow = (ch, i) => ({ key: `${ch.upstream.id}-${ch.downstream.id}-${i}`, cells: [
   { key: 'up', content: ch.upstream.team }, { key: 'upIssue', content: issueLink(ch.upstream.deliverableIssueKey) },
-  { key: 'upStatus', content: <StatusLozenge status={ch.upstream.status} /> },
+  { key: 'upStatus', content: <StatusLozenge status={ch.upstream.status} urgency={ch.upstream.urgency} /> },
   { key: 'down', content: ch.downstream.team }, { key: 'downIssue', content: issueLink(ch.downstream.deliverableIssueKey) },
-  { key: 'downStatus', content: <StatusLozenge status={ch.downstream.status} /> },
+  { key: 'downStatus', content: <StatusLozenge status={ch.downstream.status} urgency={ch.downstream.urgency} /> },
   { key: 'to', content: ch.downstream.recipient },
 ] });
 
@@ -169,11 +198,11 @@ export const chartData = (edges) => edges.slice(0, 15).flatMap((e) =>
 // ---------- suggested promises (Jira Blocks links no promise covers yet) ----------
 
 export const suggestionHead = { cells: [
-  { key: 'link', content: 'Jira link', isSortable: true }, { key: 'teams', content: 'Teams' },
-  { key: 'why', content: 'Why suggested' }, { key: 'date', content: 'Suggested date', isSortable: true },
+  { key: 'link', content: 'Jira link', isSortable: true }, { key: 'teams', content: 'Would promise → waits' },
+  { key: 'why', content: 'Why it is listed' }, { key: 'date', content: 'Suggested date', isSortable: true },
   { key: 'actions', content: 'Actions' },
 ] };
-export const suggestionRow = (s, { busy, onCreate, onDismiss }) => ({ key: s.id, cells: [
+export const suggestionRow = (s, { busy, onCreate, onDismiss, onPreview, previewId }) => ({ key: s.id, cells: [
   { key: s.id, content: (
     <Stack space="space.050">
       <Inline space="space.050" alignBlock="center">{issueLink(s.deliverable)}<Text>blocks</Text>{issueLink(s.waiting)}</Inline>
@@ -185,6 +214,9 @@ export const suggestionRow = (s, { busy, onCreate, onDismiss }) => ({ key: s.id,
   { key: s.suggestedDate ?? '9999', content: s.suggestedDate ?? 'no due date' },
   { key: 'actions', content: (
     <ButtonGroup label="Suggestion actions">
+      {onPreview && (
+        <Button spacing="compact" isSelected={previewId === s.id} isDisabled={busy} onClick={() => onPreview(s)}>Preview on map</Button>
+      )}
       <Button spacing="compact" appearance="primary" isDisabled={busy} onClick={() => onCreate(s)}>Record promise…</Button>
       <Button spacing="compact" appearance="subtle" isDisabled={busy} onClick={() => onDismiss(s)}>Not a promise</Button>
     </ButtonGroup>

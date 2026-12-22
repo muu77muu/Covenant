@@ -8,7 +8,7 @@ import { planCascade } from '../../engine/cascade.js';
 import { describeChange, describeEvent } from '../../engine/history.js';
 import { describeReason } from '../../engine/risk.js';
 import { statusOf, teamsOf } from '../../engine/teams.js';
-import { StatusLozenge, issueLink } from './parts.jsx';
+import { CriticalityLozenge, StatusLozenge, issueLink } from './parts.jsx';
 
 // "Details" window for one commitment on the board, in four tabs:
 //   What if it slips - which other promises and Jira releases move if this one is N days late
@@ -55,6 +55,8 @@ export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }
   const [note, setNote] = useState('');
   const [confidence, setConfidence] = useState(c.confidence ?? 'high');
   const [confidenceNote, setConfidenceNote] = useState('');
+  const [archiving, setArchiving] = useState(false);   // asking "archive this promise?" (admins only)
+  const [archiveReason, setArchiveReason] = useState('');
   const impact = useMemo(() => slipImpact(all, c.id, days), [all, c.id, days]);
   const t = teamsOf(c);
   const open = c.lifecycle !== 'fulfilled';
@@ -86,7 +88,7 @@ export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }
     { key: 's', content: (
       <Stack space="space.0">
         <Inline space="space.050" alignBlock="center">{issueLink(a.deliverableIssueKey)}
-          {['high', 'critical'].includes(a.criticality) && <Lozenge appearance="removed">{a.criticality}</Lozenge>}</Inline>
+          <CriticalityLozenge level={a.criticality} /></Inline>
         <Text size="small">{a.statement}</Text>
       </Stack>) },
     { key: 't', content: `${a.provider} → ${a.recipient}` },
@@ -103,12 +105,23 @@ export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }
           <ModalTitle>{`${c.deliverableIssueKey}: ${t.provider.name} → ${t.recipient.name}`}</ModalTitle>
         </ModalHeader>
         <ModalBody>
+          {archiving && (
+            <SectionMessage appearance="warning" title="Archive this promise?">
+              <Stack space="space.100">
+                <Text>{`${t.provider.name} will no longer owe ${t.recipient.name} "${c.statement}". It disappears from the map, `
+                  + 'the tables, the issue panel and Teamwork Graph, and is no longer scored or escalated. Promises that waited on it are re-scored. '
+                  + 'Its history is kept, and a project admin can restore it from More → Archived promises. To change the date or wording instead, use Change.'}</Text>
+                <Label labelFor="archive-reason">Why (optional, kept in its history)</Label>
+                <TextArea id="archive-reason" value={archiveReason} onChange={(e) => setArchiveReason(e.target.value)} />
+              </Stack>
+            </SectionMessage>
+          )}
           <Stack space="space.200">
             <Stack space="space.050">
               <Inline space="space.100" alignBlock="center" shouldWrap>
-                <StatusLozenge status={statusOf(c)} />
+                <StatusLozenge status={statusOf(c)} urgency={c.urgency} />
                 {pending && <Lozenge appearance="new">Change proposed</Lozenge>}
-                {c.slips > 0 && <Lozenge appearance="moved">{`Date moved ${c.slips}×`}</Lozenge>}
+                {c.slips > 0 && <Lozenge>{`Date moved ${c.slips}×`}</Lozenge>}
                 <Text>{`Due ${c.committedDate}${c.forecastOn && c.forecastOn !== c.committedDate ? ` · expected ${c.forecastOn}` : ''}`}</Text>
               </Inline>
               <Text>{c.statement}</Text>
@@ -233,7 +246,7 @@ export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }
                             { key: 's', content: (
                               <Stack space="space.0">
                                 <Inline space="space.050" alignBlock="center">{issueLink(p.deliverableIssueKey)}
-                                  {['high', 'critical'].includes(p.criticality) && <Lozenge appearance="removed">{p.criticality}</Lozenge>}</Inline>
+                                  <CriticalityLozenge level={p.criticality} /></Inline>
                                 <Text size="small">{p.statement}</Text>
                               </Stack>) },
                             { key: 't', content: `${p.provider} → ${p.recipient}` },
@@ -293,6 +306,11 @@ export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }
           </Stack>
         </ModalBody>
         <ModalFooter>
+          {archiving ? (<>
+            <Button appearance="warning" onClick={() => onAction('archiveCommitment', { id: c.id, reason: archiveReason }, (r) => r.message)}>Archive promise</Button>
+            <Button appearance="subtle" onClick={() => setArchiving(false)}>Cancel</Button>
+          </>) : (<>
+          {c.canArchive && <Button appearance="subtle" iconBefore="archive" onClick={() => setArchiving(true)}>Archive…</Button>}
           {tab === 'review' && review && !review.loading && !review.error && (
             <Button appearance="primary" onClick={() => onAction('applyChangeSet',
               { id: c.id, include: [...include], tasks: [...taskKeys], note }, (r) => r.message)}>
@@ -311,6 +329,7 @@ export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }
               (r) => r.message)}>Save confidence</Button>
           )}
           <Button appearance="subtle" onClick={onClose}>Close</Button>
+          </>)}
         </ModalFooter>
       </Modal>
     </ModalTransition>

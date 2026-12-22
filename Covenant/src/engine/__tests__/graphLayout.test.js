@@ -68,7 +68,7 @@ describe('graph model', () => {
     expect(layoutGraph({ nodes: [], edges: [] })).toEqual({ nodes: [], edges: [], groups: [], width: 0, height: 0 });
   });
 
-  it('draws one arrow per status between two teams, never merging colours, and flags hot teams', () => {
+  it('draws one arrow per warning class between two teams, never merging colours, and flags hot teams', () => {
     const m = graphModel([
       c('a', 'Payments', 'Mobile'),
       c('b', 'Payments', 'Mobile', { risk: 'at_risk', urgency: { score: 80, level: 'critical' } }),
@@ -76,11 +76,18 @@ describe('graph model', () => {
     ]);
     const g = layoutGraph(m);
     const e = g.edges[0];
-    expect(e.strands.map((st) => [st.status, st.count])).toEqual([['at_risk', 2], ['on_track', 1]]);
+    // at risk + critical urgency is "critical" (red); at risk below critical stays "at risk" (yellow)
+    expect(e.strands.map((st) => [st.status, st.count])).toEqual([['critical', 1], ['at_risk', 1], ['on_track', 1]]);
     expect(e.strands[0].urgency.level).toBe('critical');
     expect(e).toMatchObject({ total: 3, troubled: 2, hotLevel: 'critical' });
     const pay = g.nodes.find((n) => n.name === 'Payments');
-    expect(pay).toMatchObject({ hot: 1, hotLevel: 'critical' });
+    expect(pay).toMatchObject({ hot: 1, hotLevel: 'critical', critical: 1, atRisk: 1 });
+  });
+
+  it('never marks a healthy promise critical, whatever its urgency score', () => {
+    const g = graphModel([c('a', 'Payments', 'Mobile', { urgency: { score: 90, level: 'critical' } })]);
+    expect(g.edges[0].strands[0].status).toBe('on_track');
+    expect(g.nodes.find((n) => n.name === 'Payments')).toMatchObject({ critical: 0, atRisk: 0 });
   });
 
   it('colours box edges slice by slice to match the arrows attached there', () => {
@@ -140,7 +147,7 @@ describe('task map', () => {
 
   it('draws Blocks links, colouring the one that carries a promise', () => {
     const link = m.edges.find((e) => e.id === 'AUTH-1->PAY-1');
-    expect(link.strands[0]).toMatchObject({ status: 'at_risk' });
+    expect(link.strands[0]).toMatchObject({ status: 'critical' });   // at risk with critical urgency
     expect(link.strands[0].promises[0].teams).toBe('Platform → Payments');
     expect(link.hotLevel).toBe('critical');
     expect(m.edges.find((e) => e.id === 'PAY-1->MOB-1').strands[0].status).toBe('link');
@@ -154,5 +161,21 @@ describe('task map', () => {
     expect(m.nodes.find((n) => n.id === 'AUTH-1').team).toBe('Platform');
     expect(teamOfTask('X-1', { team: 'Web' }, [], [])).toBe('Web');
     expect(layoutGraph(m).nodes).toHaveLength(3);
+  });
+});
+
+describe('task map links without a promise on screen', () => {
+  const tasks = {
+    'A-1': { summary: 'a', blocks: ['A-2', 'A-3'], team: 'Backend' },
+    'A-2': { summary: 'b', blocks: [], team: 'Backend' },
+    'A-3': { summary: 'c', blocks: ['A-4'], team: 'QA' },
+    'A-4': { summary: 'd', blocks: [], team: 'Support' },
+  };
+  const promise = { id: 'p1', deliverableIssueKey: 'A-3', dependentIssueKeys: ['A-4'], providerTeam: 'QA', recipientTeam: 'Support',
+    confirmation: 'confirmed', lifecycle: 'open', risk: 'on_track' };
+  it('tells a gap from an internal step and from a promise the filters hide', () => {
+    const m = taskModel([], tasks, '2026-12-10', { context: [promise] });
+    const status = Object.fromEntries(m.edges.map((e) => [e.id, e.status]));
+    expect(status).toEqual({ 'A-1->A-2': 'internal', 'A-1->A-3': 'link', 'A-3->A-4': 'filtered' });
   });
 });

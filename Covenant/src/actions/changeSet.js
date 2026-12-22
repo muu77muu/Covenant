@@ -1,6 +1,6 @@
 import api, { route } from '@forge/api';
 import { listProjects, commitmentsForProject, getCommitment, putCommitment } from '../adapters/store.js';
-import { redact, isProjectAdmin } from '../adapters/permissions.js';
+import { redact, isProjectAdmin, hasAuthority } from '../adapters/permissions.js';
 import { searchIssues } from '../adapters/jiraSearch.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { postChangeSetSummary } from '../triggers/notify.js';
@@ -63,7 +63,7 @@ export async function previewChangeSetCore(c, { newDate } = {}, accountId) {
   if (!date) return { ok: true, plan: null, note: 'The change does not move the date, so nothing else moves.' };
   const plan = await planFor(c, date, accountId);
   if (!plan) return { error: 'This promise is delivered or has no committed date.' };
-  const admin = await isProjectAdmin(c.projectKey);
+  const admin = await hasAuthority(c, accountId);
   return { ok: true, plan, canApply: Boolean(c.pendingChange) && mayDecide(c, accountId, admin) };
 }
 
@@ -73,7 +73,7 @@ export async function previewChangeSetCore(c, { newDate } = {}, accountId) {
 export async function applyChangeSetCore(c, { include, tasks, note } = {}, accountId) {
   const change = c.pendingChange;
   if (!change) return { error: 'There is no change waiting for an answer on this promise.' };
-  if (!mayDecide(c, accountId, await isProjectAdmin(c.projectKey))) {
+  if (!mayDecide(c, accountId, await hasAuthority(c, accountId))) {
     return { error: 'The other side of the promise, or a project administrator, decides on this change.' };
   }
   // A change of wording only: nothing downstream moves, so it is a plain accept.

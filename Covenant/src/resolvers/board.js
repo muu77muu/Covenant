@@ -1,23 +1,24 @@
 import api, { route } from '@forge/api';
-import { randomUUID } from 'node:crypto';
-import { listProjects, commitmentsForProject, getCommitment, putCommitment, dismissSuggestion,
+import { listProjects, commitmentsForProject, getCommitment, dismissSuggestion, outcomesForProject, teamLeads, setTeamLeads,
   loopAcks, acknowledgeLoop } from '../adapters/store.js';
-import { redact, isProjectAdmin } from '../adapters/permissions.js';
+import { redact, isProjectAdmin, isTeamLeadFor } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
-import { CRITICALITY } from '../engine/urgency.js';
 import { fetchIssue } from '../adapters/jira.js';
 import { searchIssues } from '../adapters/jiraSearch.js';
 import { findSuggestions } from '../actions/suggestions.js';
 import { confirmCommitmentCore } from '../actions/agent.js';
+import { createCommitmentCore } from '../actions/create.js';
+import { archiveCommitmentCore, restoreCommitmentCore, deleteCommitmentCore } from '../actions/remove.js';
 import { previewChangeSetCore, applyChangeSetCore } from '../actions/changeSet.js';
 import { checkEvidence, dueSoon } from '../actions/evidence.js';
 import { getConnection, publishCommitments } from '../adapters/graphConnector.js';
 import { queryKeys, cloudIdFrom } from '../adapters/teamworkGraph.js';
-import { requestConfirmation } from '../triggers/notify.js';
 import { proposeChangeCore, decideChangeCore, setConfidenceCore } from '../actions/changes.js';
 import { mayPropose, mayDecide } from '../engine/changes.js';
-import { logEvent, slipCount, recentHistory } from '../engine/history.js';
-import { teamLoops } from '../engine/teams.js';
+import { slipCount, recentHistory } from '../engine/history.js';
+import { teamLoops, statusOf, teamKey } from '../engine/teams.js';
+import { trackRecord } from '../engine/reliability.js';
+import { sendDigests, digestEnabled, setDigestEnabled } from '../triggers/digest.js';
 
 // Operator board: the backend shared by the project page ("Covenant cross-team commitments",
 // scoped to one project) and the global page ("Covenant team dependencies", every project).
@@ -28,9 +29,9 @@ import { teamLoops } from '../engine/teams.js';
 // administrator may confirm a commitment (the same rule as the issue panel).
 
 const MAX_COMMITMENTS = 500;         // per board load, to keep one request within Forge limits
-const MAX_REEVALUATE = 100;          // per "Re-evaluate now" click
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_REEVALUATE = 25;           // per call of "Re-evaluate all" (each reads Jira; Forge allows 25 s a call)
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
+const BULK_BATCH = 6;                // suggestions recorded per call (each reads Jira and may comment)
 
 // Only what the board needs; keeps the response small.
 const lean = (c) => ({
@@ -49,6 +50,7 @@ const lean = (c) => ({
   pendingChange: c.pendingChange ?? null, slips: slipCount(c), history: recentHistory(c, 15),
   // Teamwork Graph snapshot (engine/graphEvidence.js): owning team and linked code activity
   graphEvidence: c.graphEvidence ?? null,
+  sourceMissing: Boolean(c.sourceMissing),   // the Jira comment or issue it was recorded from was deleted
 });
 
 // Caches "is the user an admin of project X?" for one request.
@@ -70,9 +72,10 @@ async function load(projectKey) {
 }
 
 // A commitment the user may act on from this page: on the project page it must be in that project.
-async function scopedCommitment(id, projectKey) {
+// Archived ones only for restoring or deleting them (archived: true).
+async function scopedCommitment(id, projectKey, { archived = false } = {}) {
   const c = typeof id === 'string' ? await getCommitment(id) : null;
-  if (!c || (projectKey && c.projectKey !== projectKey)) return null;
+  if (!c || (projectKey && c.projectKey !== projectKey) || Boolean(c.archived) !== archived) return null;
   const [visible] = await redact([c]);
   return visible.restricted ? null : c;
 }
@@ -87,19 +90,36 @@ export function defineBoard(resolver, scopeOf) {
   resolver.define('getBoard', safe(async ({ context }) => {
     const projectKey = scopeOf(context);
     const { all, truncated } = await load(projectKey);
-    const visible = (await redact(all)).filter((c) => !c.restricted);
+    const redacted = await redact(all);
+    const visible = redacted.filter((c) => !c.restricted);
+    // Hidden ones: where they are and what kind of source closes them, nothing of their content.
+    const hiddenList = redacted.filter((c) => c.restricted).map((c) => ({ projectKey: c.projectKey, sourceKind: c.sourceKind }));
     const admin = adminCache();
     const commitments = [];
     for (const c of visible) {
       const isAdmin = await admin(c.projectKey);
+      // A lead of either team acts for its promises like a project admin, except archiving.
+      const lead = !isAdmin && (await isTeamLeadFor(c, context.accountId));
+      const authority = isAdmin || lead;
       commitments.push({ ...lean(c),
-        canManage: c.ownerId === context.accountId || isAdmin,
-        canPropose: c.lifecycle !== 'fulfilled' && !c.pendingChange && mayPropose(c, context.accountId, isAdmin),
-        canDecide: mayDecide(c, context.accountId, isAdmin),
+        canManage: c.ownerId === context.accountId || authority,
+        canPropose: c.lifecycle !== 'fulfilled' && !c.pendingChange && mayPropose(c, context.accountId, authority),
+        canDecide: mayDecide(c, context.accountId, authority),
+        canArchive: isAdmin,                     // project administrators only (actions/remove.js)
+        asLead: lead,
         isOwner: c.ownerId === context.accountId });
     }
     // Who acknowledged which loop, for the loops on screen only.
     const acks = await loopAcks();
+    // Track record: how promises in scope turned out. Totals per team only, and none from a promise
+    // whose source this person cannot see.
+    const restrictedIds = new Set(redacted.filter((c) => c.restricted).map((c) => c.id));
+    const outcomes = [];
+    for (const key of projectKey ? [projectKey] : await listProjects()) {
+      outcomes.push(...(await outcomesForProject(key)).filter((o) => !restrictedIds.has(o.id)));
+    }
+    const record = trackRecord(outcomes, visible.filter((c) => c.lifecycle !== 'fulfilled' && c.confirmation === 'confirmed')
+      .map((c) => ({ ...c, status: statusOf(c) })));
     const loopIds = new Set(teamLoops(visible.filter((c) => c.lifecycle !== 'fulfilled')).map((l) => l.id));
     return {
       scope: projectKey ? { kind: 'project', projectKey } : { kind: 'global' },
@@ -107,8 +127,11 @@ export function defineBoard(resolver, scopeOf) {
       isAdmin: projectKey ? await admin(projectKey) : false,
       projects: [...new Set(commitments.map((c) => c.projectKey))].sort(),
       commitments,
-      hidden: all.length - visible.length,
+      hidden: all.length - visible.length, hiddenList,
       truncated,
+      trackRecord: record,
+      digestOn: projectKey ? await digestEnabled(projectKey) : null,
+      teamLeads: projectKey ? await teamLeads(projectKey) : null,   // { [teamKey]: { name, leads } }
       loopAcks: Object.fromEntries(Object.entries(acks).filter(([id]) => loopIds.has(id))),
       today: new Date().toISOString().slice(0, 10),
       graph: await graphStatus(),
@@ -118,60 +141,8 @@ export function defineBoard(resolver, scopeOf) {
   // Creates a commitment from the "New commitment" form. It starts as a proposal, like one the
   // agent captures; when the creator is also the owner (or a project admin) they may confirm it
   // in the same step.
-  resolver.define('createCommitment', safe(async ({ payload = {}, context }) => {
-    const scope = scopeOf(context);
-    const text = (v, max) => (typeof v === 'string' ? v.trim() : '').slice(0, max);
-    const statement = text(payload.statement, 300);
-    const deliverable = text(payload.deliverableIssueKey, 40).toUpperCase();
-    const dependents = (Array.isArray(payload.dependentIssueKeys) ? payload.dependentIssueKeys
-      : String(payload.dependentIssueKeys ?? '').split(/[\s,;]+/))
-      .map((k) => String(k).trim().toUpperCase()).filter(Boolean);
-    const criticality = payload.criticality ?? 'normal';
-    const ownerId = typeof payload.ownerId === 'string' && payload.ownerId ? payload.ownerId : context.accountId;
-
-    const problems = [];
-    if (!statement) problems.push('Describe what is promised.');
-    if (!ISSUE_KEY.test(deliverable)) problems.push('Give the deliverable as an issue key, for example C2D-12.');
-    if (!ISO_DATE.test(payload.committedDate ?? '')) problems.push('Pick the committed date.');
-    if (!CRITICALITY.includes(criticality)) problems.push(`Criticality must be one of ${CRITICALITY.join(', ')}.`);
-    if (dependents.length > 10) problems.push('Name at most 10 waiting issues.');
-    if (dependents.some((k) => !ISSUE_KEY.test(k))) problems.push('Waiting issues must be issue keys, separated by commas.');
-    if (dependents.includes(deliverable)) problems.push('The deliverable cannot also be a waiting issue.');
-    if (problems.length) return { error: problems.join(' ') };
-
-    // Read every issue as the user: they can only create commitments on issues they can see.
-    const res = await api.asUser().requestJira(route`/rest/api/3/issue/${deliverable}?fields=summary,project`);
-    if (!res.ok) return fail(`${deliverable} was not found, or you cannot view it.`);
-    const issue = await res.json();
-    const projectKey = issue.fields.project.key;
-    if (scope && projectKey !== scope) return fail(`${deliverable} is in project ${projectKey}. Create it from that project's page, or from Apps → Covenant team dependencies.`);
-    for (const k of dependents) {
-      const r = await api.asUser().requestJira(route`/rest/api/3/issue/${k}?fields=summary`);
-      if (!r.ok) return fail(`${k} was not found, or you cannot view it.`);
-    }
-
-    const now = new Date().toISOString();
-    const c = { id: `cmt-${randomUUID()}`, type: 'commitment', projectKey, statement,
-      confirmingTeam: text(payload.confirmingTeam, 100) || null,
-      sourceRef: { kind: 'issue', issueKey: deliverable }, confirmation: 'proposed',
-      capturedBy: context.accountId, capturedAt: now, createdFrom: 'board',
-      providerTeam: text(payload.providerTeam, 100) || null, recipientTeam: text(payload.recipientTeam, 100) || null,
-      committedDate: payload.committedDate, deliverableIssueKey: deliverable, dependentIssueKeys: dependents,
-      ownerId, criticality, risk: 'unknown', lifecycle: 'open', history: [] };
-    logEvent(c, 'created', { by: context.accountId, via: payload.fromSuggestion ? 'suggested from a Jira link' : 'board' }, now);
-
-    // Every new commitment starts as "awaiting confirmation", whoever creates it. It is tracked,
-    // scored and escalated only once its owner (or a project admin) confirms it, with the Confirm
-    // button on the board or the issue panel. Someone else named as owner is @mentioned and asked.
-    await putCommitment(c);
-    await reevaluate(c.id);
-    const asked = ownerId !== context.accountId && (await requestConfirmation(c, context.accountId));
-    const canConfirm = ownerId === context.accountId || (await isProjectAdmin(projectKey));
-    return { ok: true, id: c.id, confirmed: false, asked, canConfirm, issueTitle: issue.fields.summary,
-      message: `Commitment on ${deliverable} created and awaiting confirmation.`
-        + (asked ? ' The owner was @mentioned on the issue and asked to confirm it.' : '')
-        + (canConfirm ? ' You can confirm it now.' : ' The owner or a project admin confirms it from this page or the issue panel.') };
-  }));
+  // New commitment form (and suggestions turned into promises). See actions/create.js.
+  resolver.define('createCommitment', safe(async ({ payload = {}, context }) => createCommitmentCore(payload, context.accountId, scopeOf(context))));
 
   // Confirms a proposed commitment from the board. Same rule as the issue panel.
   resolver.define('confirmCommitment', safe(async ({ payload = {}, context }) => {
@@ -179,6 +150,72 @@ export function defineBoard(resolver, scopeOf) {
     if (!c) return fail('Commitment not found.');
     await confirmCommitmentCore(c, context.accountId);
     return { ok: true };
+  }));
+
+  // Archive, restore and delete: project administrators only (checked in actions/remove.js).
+  // Team leads (project page, project administrators): a lead may confirm, propose and decide
+  // changes for promises their team makes or waits for (adapters/permissions.js hasAuthority).
+  resolver.define('setTeamLead', safe(async ({ payload = {}, context }) => {
+    const projectKey = scopeOf(context);
+    if (!projectKey || !(await isProjectAdmin(projectKey))) return fail('Only a project administrator can name team leads, from the project page.');
+    const name = (typeof payload.team === 'string' ? payload.team.trim() : '').slice(0, 100);
+    const who = typeof payload.accountId === 'string' ? payload.accountId.slice(0, 128) : '';
+    if (!name || !who) return fail('Pick a team and a person.');
+    const all = await teamLeads(projectKey);
+    const k = teamKey(name);
+    const leads = new Set(all[k]?.leads ?? []);
+    if (payload.remove) leads.delete(who); else leads.add(who);
+    if (leads.size) all[k] = { name, leads: [...leads].slice(0, 10) }; else delete all[k];
+    await setTeamLeads(projectKey, all);
+    return { ok: true, message: payload.remove ? `Removed a lead of ${name}.` : `Added a lead of ${name}. They can now confirm and answer changes for ${name}'s promises.` };
+  }));
+
+  // Weekly digest (triggers/digest.js), project page only: send it now (for a demo, or after a
+  // busy day), or turn it off and on. Project administrators only.
+  resolver.define('sendDigestNow', safe(async ({ context }) => {
+    const projectKey = scopeOf(context);
+    if (!projectKey || !(await isProjectAdmin(projectKey))) return fail('Only a project administrator can send the digest, from the project page.');
+    const r = await sendDigests(projectKey);
+    return { ...r, message: r.people
+      ? `Sent the weekly digest to ${r.sent} of ${r.people} people${r.failed ? ` (${r.failed} failed: see the app logs)` : ''}. It arrives as a Jira email.`
+      : 'Nobody has anything due, slipping or waiting this week, so no digest was sent.' };
+  }));
+  resolver.define('setDigest', safe(async ({ payload = {}, context }) => {
+    const projectKey = scopeOf(context);
+    if (!projectKey || !(await isProjectAdmin(projectKey))) return fail('Only a project administrator can change the digest.');
+    await setDigestEnabled(projectKey, Boolean(payload.on));
+    return { ok: true, message: payload.on ? 'The weekly digest is on: each person gets one email a week.' : 'The weekly digest is off for this project.' };
+  }));
+
+  // Archived promises the person administers and may see, newest first (More → Archived promises).
+  resolver.define('getArchived', safe(async ({ context }) => {
+    const projectKey = scopeOf(context);
+    const admin = adminCache();
+    const out = [];
+    for (const key of projectKey ? [projectKey] : await listProjects()) {
+      if (!(await admin(key))) continue;
+      const visible = (await redact(await commitmentsForProject(key, { which: 'archived' }))).filter((c) => !c.restricted);
+      out.push(...visible.map((c) => ({ id: c.id, projectKey: c.projectKey, deliverableIssueKey: c.deliverableIssueKey, statement: c.statement,
+        providerTeam: c.providerTeam ?? c.jiraProviderTeam?.name ?? null, recipientTeam: c.recipientTeam ?? c.jiraRecipientTeam?.name ?? null,
+        committedDate: c.committedDate, archived: c.archived })));
+    }
+    return { archived: out.sort((a, b) => String(b.archived?.at).localeCompare(String(a.archived?.at))).slice(0, 200) };
+  }));
+
+  resolver.define('archiveCommitment', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context));
+    if (!c) return fail('Commitment not found.');
+    return archiveCommitmentCore(c, context.accountId, payload.reason);
+  }));
+  resolver.define('restoreCommitment', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context), { archived: true });
+    if (!c) return fail('Archived promise not found.');
+    return restoreCommitmentCore(c, context.accountId);
+  }));
+  resolver.define('deleteCommitment', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context), { archived: true });
+    if (!c) return fail('Archived promise not found. Archive it first.');
+    return deleteCommitmentCore(c, context.accountId);
   }));
 
   // Renegotiation (see src/actions/changes.js): one side proposes a new date or wording with a
@@ -237,6 +274,37 @@ export function defineBoard(resolver, scopeOf) {
     return { suggestions: await findSuggestions(projectKey, all) };
   }));
 
+  // Bulk capture: records the suggestions named by id, as suggested (statement, teams, owner, date),
+  // a few per call so each stays within Forge's time limit; the page calls again with the rest.
+  // Suggestions are worked out again here (never trusted from the page), and each new promise is
+  // checked like one from the New commitment form. One without a suggested date is skipped.
+  resolver.define('recordSuggestions', safe(async ({ payload = {}, context }) => {
+    const ids = new Set((Array.isArray(payload.ids) ? payload.ids : []).map(String).slice(0, 200));
+    const projectKey = scopeOf(context);
+    const { all } = await load(projectKey);
+    const picked = (await findSuggestions(projectKey, all)).filter((sg) => ids.has(sg.id));
+    const batch = picked.slice(0, BULK_BATCH);
+    const recorded = []; const skipped = [];
+    for (const sg of batch) {
+      if (!sg.suggestedDate) { skipped.push({ id: sg.id, why: 'no due date in Jira to suggest' }); continue; }
+      const r = await createCommitmentCore({ fromSuggestion: true, statement: sg.statement, deliverableIssueKey: sg.deliverable,
+        dependentIssueKeys: [sg.waiting], committedDate: sg.suggestedDate, ownerId: sg.ownerId ?? undefined,
+        providerTeam: sg.providerTeam ?? '', recipientTeam: sg.recipientTeam ?? '' }, context.accountId, projectKey);
+      if (r?.error) skipped.push({ id: sg.id, why: r.error }); else recorded.push(sg.id);
+    }
+    // Ids handled in this call; the page sends the rest next (ids no longer suggested are dropped).
+    const handled = new Set(batch.map((sg) => sg.id));
+    const rest = picked.filter((sg) => !handled.has(sg.id)).map((sg) => sg.id);
+    return { recorded, skipped, rest };
+  }));
+
+  resolver.define('dismissSuggestions', safe(async ({ payload = {}, context }) => {
+    const ids = (Array.isArray(payload.ids) ? payload.ids : []).map(String)
+      .filter((id) => /^[A-Z][A-Z0-9_]+-\d+>[A-Z][A-Z0-9_]+-\d+$/.test(id)).slice(0, 200);
+    for (const id of ids) await dismissSuggestion(scopeOf(context) ?? 'global', id);
+    return { ok: true, count: ids.length };
+  }));
+
   resolver.define('dismissSuggestion', safe(async ({ payload = {}, context }) => {
     const id = String(payload.id ?? '');
     if (!/^[A-Z][A-Z0-9_]+-\d+>[A-Z][A-Z0-9_]+-\d+$/.test(id)) return fail('Not a suggestion id.');
@@ -276,12 +344,18 @@ export function defineBoard(resolver, scopeOf) {
     return { ok: true };
   }));
 
-  // Re-evaluates every commitment in scope instead of waiting for the daily job.
-  resolver.define('reevaluateAll', safe(async ({ context }) => {
+  // Re-evaluates every commitment in scope instead of waiting for the daily job, MAX_REEVALUATE per
+  // call: the page calls again with the offset returned until it is done (see runSteps on the board).
+  resolver.define('reevaluateAll', safe(async ({ payload = {}, context }) => {
+    const offset = Number.isInteger(payload.offset) && payload.offset > 0 ? payload.offset : 0;
     const { all } = await load(scopeOf(context));
-    const visible = (await redact(all)).filter((c) => !c.restricted).slice(0, MAX_REEVALUATE);
-    for (const c of visible) await reevaluate(c.id, undefined, { cascade: false });
-    return { ok: true, count: visible.length, capped: all.length > MAX_REEVALUATE };
+    const visible = (await redact(all)).filter((c) => !c.restricted);
+    const batch = visible.slice(offset, offset + MAX_REEVALUATE);
+    for (const c of batch) await reevaluate(c.id, undefined, { cascade: false });
+    const next = offset + batch.length;
+    return next < visible.length
+      ? { next: 'more', offset: next, total: visible.length }
+      : { done: true, count: visible.length };
   }));
 
   // Suggestions for the New commitment form: open issues in scope, the Jira teams on them, and the
@@ -328,7 +402,7 @@ export function defineBoard(resolver, scopeOf) {
   // The Jira tasks behind the commitments on screen, for the task map: summary, team, dates and
   // Blocks links. Read as the user (keys they cannot see are left out), at most 80 tasks.
   resolver.define('getTaskGraph', safe(async ({ payload = {} }) => {
-    const keys = [...new Set((payload.keys ?? []).map((k) => String(k).toUpperCase()).filter((k) => ISSUE_KEY.test(k)))].slice(0, 80);
+    const keys = [...new Set((payload.keys ?? []).map((k) => String(k).toUpperCase()).filter((k) => ISSUE_KEY.test(k)))].slice(0, 120);
     const tasks = {};
     for (let i = 0; i < keys.length; i += 40) {
       // JQL fails as a whole when one key is missing, so fall back to one request per key.
@@ -339,7 +413,7 @@ export function defineBoard(resolver, scopeOf) {
       }
       for (const t of found) tasks[t.key] = t;
     }
-    return { tasks, truncated: (payload.keys ?? []).length > 80 };
+    return { tasks, truncated: (payload.keys ?? []).length > 120 };
   }));
 }
 

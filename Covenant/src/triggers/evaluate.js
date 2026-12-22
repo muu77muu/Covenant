@@ -1,5 +1,6 @@
 import { buildGraph } from '../adapters/jira.js';
-import { getCommitment, putCommitment, interventionsForCommitment, recordsForIssue } from '../adapters/store.js';
+import { getCommitment, putCommitment, interventionsForCommitment, recordsForIssue, recordOutcome } from '../adapters/store.js';
+import { outcomeOf } from '../engine/reliability.js';
 import { evaluateCommitment } from '../engine/risk.js';
 import { urgencyScore, escalationsDue } from '../engine/urgency.js';
 import { teamsOf, statusOf } from '../engine/teams.js';
@@ -22,7 +23,7 @@ async function upstreamOf(c) {
   const out = [];
   for (const r of refs) {
     const u = await getCommitment(r.recordId);
-    if (u && u.confirmation === 'confirmed' && u.deliverableIssueKey !== c.deliverableIssueKey) {
+    if (u && !u.archived && u.confirmation === 'confirmed' && u.deliverableIssueKey !== c.deliverableIssueKey) {
       out.push({ id: u.id, team: teamsOf(u).provider.name, status: statusOf(u),
         deliverableIssueKey: u.deliverableIssueKey, committedDate: u.committedDate });
     }
@@ -37,7 +38,7 @@ async function downstreamIds(c) {
     for (const r of await recordsForIssue(key)) {
       if (r.recordType === 'commitment' && r.recordId !== c.id) {
         const d = await getCommitment(r.recordId);
-        if (d?.deliverableIssueKey === key) ids.add(d.id);
+        if (d?.deliverableIssueKey === key && !d.archived) ids.add(d.id);
       }
     }
   }
@@ -53,7 +54,7 @@ async function downstreamIds(c) {
 const COVERED_BY_SUMMARY = new Set(['owner_reminder', 'stale_nudge']);
 export async function reevaluate(commitmentId, today = new Date().toISOString().slice(0, 10), { cascade = true, quiet = false } = {}) {
   const c = await getCommitment(commitmentId);
-  if (!c) return;
+  if (!c || c.archived) return;                                   // archived: not scored, not escalated
   const graph = await buildGraph(c.deliverableIssueKey, 'app');   // fresh state: event order doesn't matter
   const issue = graph[c.deliverableIssueKey];
   if (!issue) return;                                             // deleted or app lost access
@@ -75,6 +76,12 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
   const statusAfter = statusOf(c);
   if (statusBefore && statusBefore !== statusAfter) {
     logEvent(c, 'status', { from: statusBefore, to: statusAfter, reasons: r.reasons ?? [] }, now.toISOString());
+  }
+  // Track record: when a promise closes (delivered, or its date passes undelivered), note how it
+  // turned out. A missed one is noted again as late once it is delivered (one entry per promise).
+  if (statusBefore !== statusAfter) {
+    const outcome = outcomeOf(c, statusAfter, today);
+    if (outcome) await recordOutcome(c.projectKey, outcome);
   }
 
   // Teams from Jira's Team field: the deliverable's team provides; the first waiting issue with a

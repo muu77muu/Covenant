@@ -155,7 +155,20 @@ describe('suggested promises', () => {
       { key: 'A-4', summary: 'd', projectKey: 'A', assignee: { accountId: 'u2', displayName: 'Bo' }, blocks: [] },
     ];
     const s = suggestCommitments(labelled, known);
-    expect(s.map((x) => x.why)).toEqual(['Backend developer blocks QA engineer', 'Ana blocks Bo']);
+    expect(s.map((x) => x.why)).toEqual(['Backend developer blocks QA engineer', 'different assignees, and Jira names no role for either task']);
+    expect(s[1].statement).not.toMatch(/Ana|Bo\b/);   // a role is never replaced by a person's name
+  });
+
+  it('names generic roles from team labels before any promise uses them, never the assignees', () => {
+    const who = (id) => ({ accountId: id, displayName: id });
+    const issues = [
+      { key: 'A-1', summary: 'a', projectKey: 'A', labels: ['team-frontend-developer'], assignee: who('MuuMuu'), blocks: ['A-2'] },
+      { key: 'A-2', summary: 'b', projectKey: 'A', labels: ['team-qa-engineer'], assignee: who('muumuu'), blocks: ['A-3'] },
+      { key: 'A-3', summary: 'c', projectKey: 'A', labels: ['team-data-platform'], assignee: who('MuuMuu'), blocks: [] },
+    ];
+    const s = suggestCommitments(issues, []);
+    expect(s.map((x) => [x.providerTeam, x.recipientTeam])).toEqual([['Frontend developer', 'QA engineer'], ['QA engineer', 'Data platform']]);
+    expect(s.map((x) => x.why).join(' ')).not.toMatch(/muumuu/i);
   });
 });
 

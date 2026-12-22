@@ -1,5 +1,5 @@
 import { putCommitment } from '../adapters/store.js';
-import { isProjectAdmin } from '../adapters/permissions.js';
+import { hasAuthority } from '../adapters/permissions.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { requestChangeDecision, notifyChangeDecided } from '../triggers/notify.js';
 import { validateChange, mayPropose, mayDecide, proposeChange, decideChange, authorityOf } from '../engine/changes.js';
@@ -13,7 +13,7 @@ import { logEvent } from '../engine/history.js';
 // Each returns { ok, message } or { error }.
 
 export async function proposeChangeCore(c, input = {}, accountId) {
-  const admin = await isProjectAdmin(c.projectKey);
+  const admin = await hasAuthority(c, accountId);   // project admin, or a lead of either team
   if (!mayPropose(c, accountId, admin)) {
     return { error: 'Only the owner, the person who recorded the promise, or a project administrator can propose a change.' };
   }
@@ -27,14 +27,14 @@ export async function proposeChangeCore(c, input = {}, accountId) {
   return { ok: true, changeId: c.pendingChange.id, asked, canAccept,
     message: 'Change proposed. The promise keeps its current date until the other side accepts it.'
       + (asked ? ' They were @mentioned on the issue.' : '')
-      + (canAccept ? ' As a project admin you can also accept it yourself.' : '') };
+      + (canAccept ? ' As a project admin or team lead you can also accept it yourself.' : '') };
 }
 
 // opts.notify false: the caller tells everyone itself (a change set posts one summary comment).
 // opts.reevaluate false: the caller re-scores afterwards (a change set does it once for all).
 export async function decideChangeCore(c, { accept, note } = {}, accountId, { notify = true, reevaluate: rescore = true } = {}) {
   if (!c.pendingChange) return { error: 'There is no change waiting for an answer on this promise.' };
-  const admin = await isProjectAdmin(c.projectKey);
+  const admin = await hasAuthority(c, accountId);
   if (!mayDecide(c, accountId, admin)) {
     return { error: 'The other side of the promise, or a project administrator, decides on this change. You proposed it.' };
   }

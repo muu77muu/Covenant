@@ -1,7 +1,6 @@
 import api, { route } from '@forge/api';
-import { randomUUID } from 'node:crypto';
 import { addDays } from '../engine/dates.js';
-import { putCommitment, putDecision, commitmentsForProject, deleteCommitment, activeDecisions,
+import { getCommitment, putCommitment, putDecision, commitmentsForProject, deleteCommitment, activeDecisions, recordOutcome, removeOutcomes,
   deleteDecision } from '../adapters/store.js';
 import { reevaluate } from '../triggers/evaluate.js';
 import { teamSlug } from '../engine/teams.js';
@@ -9,105 +8,112 @@ import { teamSlug } from '../engine/teams.js';
 // Demo scenario: "Orbit v3.0", a small SaaS team shipping a new feature while keeping the current
 // version healthy, two weeks out.
 //
-// Eight people, each in a role that covers varied work, as in most real teams: a product manager,
-// a designer, a tech lead, a backend developer, a frontend developer, a QA engineer, a DevOps
-// engineer and a support engineer. The same people build v3.0 (usage-based billing) and keep v2.x
-// running (bugs, hotfixes, upgrades), so maintenance and feature work compete for them. Outside
-// the team: the hosting provider (CloudHost), an enterprise customer (Northwind Corp) and the
-// customers waiting for the announced launch. 20 Jira tasks, linked with Blocks links, and 17
-// commitments between them. What goes wrong, and why it matters:
+// Six roles, each covering varied work, as in most small teams: a product manager, a backend
+// developer, a frontend developer, a QA engineer, a DevOps engineer and a support engineer. The same
+// people build v3.0 (usage-based billing) and keep v2.x running (bugs, hotfixes, upgrades), so
+// maintenance and feature work compete for them. Outside the team: the hosting provider
+// (CloudHost), an enterprise customer (Northwind Corp) and the customers waiting for the announced
+// launch. 20 Jira tasks, linked with Blocks links, and 18 commitments between them.
 //
-//   * Maintenance hits first. The backend developer's v2.x fix for Northwind's invoice rounding bug
-//     was promised to QA yesterday (BREACHED), so the 2.14.1 hotfix and the support engineer's SLA
-//     promise to Northwind (CRITICAL) are AT RISK behind it.
-//   * A circular dependency: the tech lead cannot sign off the v3.0 architecture without the backend
-//     developer's prototype, and the backend developer cannot build the schema without that sign-off
-//     and the tech lead's Postgres upgrade. Backend developer -> Tech lead -> Backend developer.
-//     Both are late: the prototype because the backend developer is on the escalation, the upgrade
-//     because CloudHost moved its maintenance window.
-//   * So the v3.0 launch promise to customers (CRITICAL) is AT RISK.
-//   * The designer's correction email and the support engineer's help articles are still PROPOSALS.
-//   * Renegotiation and history: the prototype's date was already moved once (it was due earlier),
-//     and the tech lead has PROPOSED moving the Postgres upgrade to after CloudHost's new window;
-//     the backend developer (or a project admin) has to accept or reject that.
-//   * Confidence: QA has said its confidence in the v3.0 sign-off is LOW, so it is at risk before
-//     any date has slipped.
+// The scenario is built so that the map shows every entry of its legend (checked by
+// src/seed/__tests__/scenario.test.js, which runs it through the real risk and map code):
+//
+//   * Critical, breached: the backend developer's v2.x fix for Northwind's invoice rounding bug was
+//     promised to QA yesterday.
+//   * Critical, at risk with critical urgency: the DevOps engineer's hotfix 2.14.1 deploy, promised
+//     to support for Northwind's escalation, and the backend developer's metering prototype.
+//   * At risk (orange): QA's hotfix sign-off and v3.0 sign-off (two at-risk promises on one arrow:
+//     an orange number), the usage tables, and CloudHost's maintenance window.
+//   * On track: the spec and the migration rules (two on one arrow: a plain number), the
+//     dashboard, the v3.0 release, Northwind's confirmation and more.
+//   * Awaiting confirmation: the product manager's service credit and support's help articles.
+//   * Delivered: the frontend developer's Safari PDF fix, marked Done in Jira while loading.
+//   * A circular dependency between two teams: the product manager cannot sign off the pricing
+//     spec without the backend developer's prototype and cost estimate, and the backend developer
+//     cannot build the usage tables without that spec. Product manager <-> Backend developer.
+//   * Every Blocks link joins two different roles (none is a step inside one role), and all but
+//     two of them carry a promise.
+//   * Exactly two Blocks links between teams have no promise, for the Suggestions tab and the
+//     "blocks without a promise" list:
+//       - payment SDK update -> hotfix regression test (frontend -> QA): magenta dashed;
+//       - rating engine -> v3.0 billing tests (backend -> QA): thicker, because the late usage
+//         tables (through the dashboard) make the billing tests finish after their due date.
+//   * Renegotiation and history: the prototype's date was already moved once; QA, the backend
+//     developer and CloudHost each have a date change waiting for an answer; QA's confidence in
+//     the v3.0 sign-off is LOW.
 //   * Two people, when the project has them. The person loading the demo plays the product manager,
-//     designer, tech lead, backend developer and DevOps engineer; a second active user of the project
-//     (picked automatically) plays the QA engineer, frontend developer and support engineer. Each
+//     the backend developer and the DevOps engineer; a second active user of the project (picked
+//     automatically) plays the QA engineer, the frontend developer and the support engineer. Each
 //     promise is owned by the person playing its providing role and recorded by the person playing
 //     the waiting role, so most hand-offs cross between the two accounts: each one has promises of
 //     its own, promises made to it, a change waiting for its answer and a proposal to confirm, and
 //     can nudge the other. Tasks are assigned to the person playing their role. With nobody else in
 //     the project, the loader plays every role (and decides changes as project admin).
-//   * Suggestions: four Blocks links between roles have no promise yet (spec -> designs,
-//     rating engine -> QA, dashboard -> QA, help articles -> announcement); the Suggestions tab
-//     offers them.
 //
 // Loading creates many records, and a UI call may run for at most 25 seconds, so the page calls
-// seed() in steps: 'issues' -> 'commitments' -> 'evaluate' (in batches). Every record is marked
+// seed() in short steps: 'issues' (the tasks) -> 'links' (Blocks links and evidence comments) ->
+// 'people' (assignees, finished tasks) -> 'commitments' -> 'evaluate' (in batches). Every record is marked
 // `demo: true` and every issue carries the label covenant-demo.
 
 const DEMO_LABEL = 'covenant-demo';
 const EVALUATE_BATCH = 3;
+const COMMIT_BATCH = 6;   // promises recorded per call (each also posts its source comment)
 
 // ---------- the scenario ----------
 
 const T = {
-  pm: 'Product manager', design: 'Designer', lead: 'Tech lead', be: 'Backend developer', fe: 'Frontend developer',
-  qa: 'QA engineer', ops: 'DevOps engineer', support: 'Support engineer',
+  pm: 'Product manager', be: 'Backend developer', fe: 'Frontend developer', qa: 'QA engineer',
+  ops: 'DevOps engineer', support: 'Support engineer',
   host: 'CloudHost (hosting provider)', customer: 'Northwind Corp (customer)', customers: 'Customers (v3.0 launch)',
 };
 
 // id: local name; due: days from today (the task's Jira due date, i.e. its current forecast);
-// est: remaining estimate; blocks: ids this task blocks
+// est: remaining estimate; blocks: ids this task blocks; done: marked Done in Jira while loading
 const TASKS = [
   // --- Product manager ---
-  { id: 'spec', team: T.pm, summary: '[v3.0] Usage-based billing spec and pricing rules', due: 1, est: '1d',
-    blocks: ['proto', 'design'], text: 'Billable events, price tiers, rounding rules and how existing plans move to metered billing.' },
-  { id: 'announce', team: T.pm, summary: '[v3.0] Announce the launch to customers', due: 15, est: '1d',
+  { id: 'spec', team: T.pm, summary: '[v3.0] Usage-based billing spec and pricing rules', due: 6, est: '1d',
+    blocks: ['schema', 'dash'], text: 'Billable events, price tiers and rounding rules. Pricing needs the prototype\'s cost per million events.' },
+  { id: 'migrate', team: T.pm, summary: '[v3.0] Rules for moving existing plans to metered billing', due: 8, est: '1d',
+    blocks: ['rating'], text: 'How each current plan maps to the new tiers, including grandfathered discounts.' },
+  { id: 'credit', team: T.pm, summary: '[v2.x] Approve service credit for Northwind\'s affected accounts', due: 4, est: '1d',
+    blocks: ['verify'], text: 'A one-month credit for the 40 Northwind sub-accounts hit by the rounding bug.' },
+  { id: 'announce', team: T.pm, summary: '[v3.0] Announce the launch to customers', due: 16, est: '1d',
     blocks: [], text: 'Launch email, in-app banner and pricing page update, on the date already announced to customers.' },
-  // --- Designer ---
-  { id: 'design', team: T.design, summary: '[v3.0] Usage dashboard designs', due: 4, est: '2d',
-    blocks: ['dash'], text: 'Usage graphs, spend alerts and the invoice preview for account admins.' },
-  { id: 'email', team: T.design, summary: '[v2.x] Invoice correction email for affected accounts', due: 5, est: '1d',
-    blocks: ['verify'], text: 'Email explaining the corrected invoices to the 40 Northwind sub-accounts hit by the rounding bug.' },
-  // --- Tech lead ---
-  { id: 'arch', team: T.lead, summary: '[v3.0] Architecture and capacity sign-off for metering', due: 7, est: '1d',
-    blocks: ['schema'], text: 'Review the metering prototype: partitioning, retention and expected event volume.' },
-  { id: 'pg', team: T.lead, summary: 'Upgrade production Postgres 12 to 15 (end of life)', due: 9, est: '2d',
-    blocks: ['schema'], text: 'Postgres 12 reaches end of life at CloudHost; v3.0 metering also needs Postgres 15 partitioning.' },
-  { id: 'secrev', team: T.lead, summary: '[v3.0] Security and code review of billing changes', due: 12, est: '1d',
-    blocks: ['release'], text: 'Threat model and review of usage data, invoice storage and the rating code.' },
   // --- Backend developer ---
   { id: 'bug', team: T.be, summary: '[v2.x] Fix invoice rounding for multi-currency accounts', due: 3, est: '1d',
-    blocks: ['qahot'], text: 'Escalation from Northwind Corp: invoices for 40 sub-accounts are off by one cent after currency conversion.' },
-  { id: 'proto', team: T.be, summary: '[v3.0] Metering schema prototype', due: 5, est: '1d',
-    blocks: ['arch'], text: 'A working prototype of the usage tables and ingest, for the tech lead\'s architecture review.' },
+    blocks: ['qahot', 'qav3'], text: 'Escalation from Northwind Corp: invoices for 40 sub-accounts are off by one cent after currency conversion. The v3.0 rating engine reuses the fixed rounding.' },
+  { id: 'proto', team: T.be, summary: '[v3.0] Metering prototype and cost estimate', due: 5, est: '1d',
+    blocks: ['spec'], text: 'A working prototype of usage ingest, and what a million events cost to store and rate.' },
   { id: 'schema', team: T.be, summary: '[v3.0] Partitioned usage tables and ingest pipeline', due: 11, est: '3d',
-    blocks: ['rating', 'dash'], text: 'Production version of the metering schema, on Postgres 15 partitioned tables.' },
+    blocks: ['dash'], text: 'Production version of the metering schema, on Postgres 15 partitioned tables.' },
   { id: 'rating', team: T.be, summary: '[v3.0] Rating engine: usage to invoice lines', due: 12, est: '2d',
     blocks: ['qav3'], text: 'Turns metered usage into priced invoice lines.' },
   // --- Frontend developer ---
-  { id: 'pdf', team: T.fe, summary: '[v2.x] Fix invoice PDF layout in Safari', due: 2, est: '1d',
-    blocks: ['qahot'], text: 'Invoice PDFs cut off the totals column in Safari; ships in the same hotfix.' },
+  { id: 'pdf', team: T.fe, summary: '[v2.x] Fix invoice PDF layout in Safari', due: 2, est: '1d', done: true,
+    blocks: ['qahot'], text: 'Invoice PDFs cut off the totals column in Safari; ships in hotfix 2.14.1.' },
+  { id: 'sdk', team: T.fe, summary: '[v2.x] Update the payment form SDK before support ends', due: 3, est: '1d',
+    blocks: ['qahot'], text: 'The card form SDK version in v2.x loses support this month; the update rides in hotfix 2.14.1.' },
   { id: 'dash', team: T.fe, summary: '[v3.0] Customer usage dashboard', due: 12, est: '2d',
-    blocks: ['qav3'], text: 'Admin-facing usage dashboard built from the designs and the new usage tables.' },
+    blocks: ['qav3'], text: 'Admin-facing usage graphs, spend alerts and invoice preview, built on the new usage tables.' },
   // --- QA engineer ---
-  { id: 'qahot', team: T.qa, summary: '[v2.x] Regression test hotfix 2.14.1', due: 4, est: '1d',
-    blocks: ['hotfix'], text: 'Regression pass on billing and invoices before the hotfix goes out.' },
-  { id: 'qav3', team: T.qa, summary: '[v3.0] Billing accuracy and regression tests', due: 13, est: '2d',
+  { id: 'qahot', team: T.qa, summary: '[v2.x] Regression test hotfix 2.14.1', due: 5, est: '1d',
+    blocks: ['hotfix'], text: 'Regression pass on billing, invoices and the payment form before the hotfix goes out.' },
+  { id: 'qav3', team: T.qa, summary: '[v3.0] Billing accuracy and regression tests', due: 14, est: '2d',
     blocks: ['release'], text: 'v3.0 regression plus invoice accuracy against hand-calculated cases.' },
   // --- DevOps engineer ---
-  { id: 'hotfix', team: T.ops, summary: '[v2.x] Deploy hotfix 2.14.1', due: 5, est: '1d',
-    blocks: ['verify'], text: 'Deploy the rounding and PDF fixes to production, with the usual change record.' },
+  { id: 'hotfix', team: T.ops, summary: '[v2.x] Deploy hotfix 2.14.1', due: 7, est: '1d',
+    blocks: ['verify', 'email'], text: 'Deploy the rounding, PDF and SDK fixes to production, with the usual change record.' },
+  { id: 'pg', team: T.ops, summary: 'Upgrade production Postgres 12 to 15 (end of life)', due: 10, est: '2d',
+    blocks: ['docs'], text: 'Postgres 12 reaches end of life at CloudHost. The support runbook documents the new Postgres 15 failover steps.' },
   { id: 'release', team: T.ops, summary: '[v3.0] Release v3.0 to production', due: 15, est: '1d',
-    blocks: ['announce'], text: 'Ship v3.0 after the go/no-go: QA sign-off and the security review.' },
+    blocks: ['announce'], text: 'Ship v3.0 after the go/no-go: QA sign-off on billing accuracy.' },
   // --- Support engineer ---
-  { id: 'verify', team: T.support, summary: '[v2.x] Confirm the fix with Northwind and close the escalation', due: 6, est: '1d',
+  { id: 'email', team: T.support, summary: '[v2.x] Invoice correction email for affected accounts', due: 8, est: '1d',
+    blocks: [], text: 'Email explaining the corrected invoices and the credit to the 40 Northwind sub-accounts, sent once the hotfix is live.' },
+  { id: 'verify', team: T.support, summary: '[v2.x] Confirm the fix with Northwind and close the escalation', due: 8, est: '1d',
     blocks: [], text: 'Walk Northwind through the corrected invoices; the escalation SLA ends on the committed date.' },
   { id: 'docs', team: T.support, summary: '[v3.0] Help articles and support runbook for usage billing', due: 13, est: '1d',
-    blocks: ['announce'], text: 'Customer help articles and the internal runbook for billing questions.' },
+    blocks: ['announce'], text: 'Customer help articles, and the internal runbook for billing questions and Postgres 15 failover.' },
   // --- outside the team ---
   { id: 'window', team: T.host, summary: 'Managed Postgres maintenance window', due: 8,
     blocks: ['pg'], text: 'External: CloudHost runs major-version upgrades of managed Postgres only inside its regional maintenance window.' },
@@ -118,61 +124,93 @@ const EVIDENCE = [
   ['bug', (D) => `Backend developer: the rounding bug only reproduces with Northwind's tax settings. The fix is in code review; `
     + `expected ${D(3)}, not ${D(-1)} as promised to QA.`],
   ['proto', (D) => `Backend developer: I am on the Northwind escalation this week, so the metering prototype moves to ${D(5)}. `
-    + `I promised the tech lead ${D(3)}.`],
-  ['arch', (D) => 'Tech lead: I cannot sign off the architecture without the prototype, and the schema cannot start without my '
-    + 'sign-off and the Postgres upgrade. We are waiting on each other.'],
-  ['window', (D) => `From CloudHost support: the managed Postgres maintenance window for our region moved from ${D(5)} to ${D(8)}.`],
-  ['pg', (D) => `Tech lead: the upgrade can only run inside CloudHost's window, now ${D(8)}. Done by ${D(9)} at the earliest.`],
-  ['verify', (D) => `Northwind Corp: under our support contract the corrected invoices must be confirmed by ${D(6)}. Our finance team is waiting.`],
-  ['release', (D) => `DevOps engineer: v3.0 can ship on ${D(15)} at the earliest unless the usage tables land by ${D(9)}.`],
+    + `I promised the product manager ${D(3)}.`],
+  ['spec', () => 'Product manager: I cannot set the price tiers without the prototype\'s cost estimate, and the usage tables '
+    + 'cannot start without the signed-off spec. We are waiting on each other.'],
+  ['sdk', () => 'QA engineer: I only found out today that the payment SDK update is in hotfix 2.14.1. Nobody gave me a date for it.'],
+  ['window', (D) => `From CloudHost support: the managed Postgres maintenance window for our region moves from ${D(5)} to ${D(8)}.`],
+  ['pg', (D) => `DevOps engineer: the upgrade can only run inside CloudHost's window, now ${D(8)}. Done by ${D(10)} at the earliest.`],
+  ['verify', (D) => `Northwind Corp: under our support contract the corrected invoices must be confirmed by ${D(8)}. Our finance team is waiting.`],
+  ['rating', () => 'QA engineer: nobody has given me a date for the rating engine, and the billing tests already run late behind the dashboard.'],
 ];
 
 // on: deliverable task; waits: dependent tasks; date: committed date (days from today)
+// Listed upstream first, so scoring sees the risk of what each one depends on.
 const COMMITMENTS = [
-  { on: 'spec', from: T.pm, to: T.be, date: 1, waits: ['proto'], crit: 'normal', confirmed: true,
-    text: (D) => `The product manager will sign off the usage-based billing spec by ${D(1)}.` },
-  { on: 'bug', from: T.be, to: T.qa, date: -1, waits: ['qahot'], crit: 'high', confirmed: true,
-    text: (D) => `The backend developer will hand the v2.x invoice rounding fix to QA by ${D(-1)} for hotfix 2.14.1.` },
   { on: 'pdf', from: T.fe, to: T.qa, date: 2, waits: ['qahot'], crit: 'normal', confirmed: true,
     text: (D) => `The frontend developer will hand the Safari invoice PDF fix to QA by ${D(2)}.` },
-  { on: 'window', from: T.host, to: T.lead, date: 5, waits: ['pg'], crit: 'high', confirmed: true,
+  { on: 'bug', from: T.be, to: T.qa, date: -1, waits: ['qahot', 'qav3'], crit: 'high', confirmed: true,
+    text: (D) => `The backend developer will hand the v2.x invoice rounding fix to QA by ${D(-1)} for hotfix 2.14.1.` },
+  { on: 'window', from: T.host, to: T.ops, date: 5, waits: ['pg'], crit: 'normal', confirmed: true,
+    propose: { date: 8, reason: 'CloudHost moved the regional maintenance window to the 8th.' },
     text: (D) => `CloudHost will run our managed Postgres maintenance window on ${D(5)}.` },
-  { on: 'design', from: T.design, to: T.fe, date: 4, waits: ['dash'], crit: 'normal', confirmed: true,
-    propose: { date: 5, reason: 'Dark-mode variants were added to the dashboard scope after the review.' },
-    text: (D) => `The designer will hand over the usage dashboard designs by ${D(4)}.` },
-  { on: 'email', from: T.design, to: T.support, date: 5, waits: ['verify'], crit: 'normal', confirmed: false,
-    text: (D) => `The designer will have the invoice correction email ready for support by ${D(5)}.` },
-  { on: 'qahot', from: T.qa, to: T.ops, date: 4, waits: ['hotfix'], crit: 'high', confirmed: true,
-    propose: { date: 5, reason: 'The rounding fix reached QA a day late, so the hotfix sign-off needs one more day.' },
+  { on: 'credit', from: T.pm, to: T.support, date: 4, waits: ['verify'], crit: 'normal', confirmed: false,
+    text: (D) => `The product manager will approve the service credit for Northwind's affected accounts by ${D(4)}.` },
+  // the loop: Backend developer -> Product manager -> Backend developer
+  { on: 'proto', from: T.be, to: T.pm, date: 3, waits: ['spec'], crit: 'high', confirmed: true,
+    moved: { from: 1, reason: 'The billing event list changed after the customer interviews.' },
+    text: (D) => `The backend developer will have the metering prototype and cost estimate ready by ${D(3)}.` },
+  { on: 'spec', from: T.pm, to: T.be, date: 6, waits: ['schema'], crit: 'high', confirmed: true,
+    text: (D) => `The product manager will sign off the usage-based billing spec by ${D(6)}.` },
+  { on: 'migrate', from: T.pm, to: T.be, date: 8, waits: ['rating'], crit: 'normal', confirmed: true,
+    text: (D) => `The product manager will settle the plan migration rules by ${D(8)}.` },
+  { on: 'spec', from: T.pm, to: T.fe, date: 6, waits: ['dash'], crit: 'normal', confirmed: true,
+    text: (D) => `The product manager will share the final spend-alert and invoice preview rules with the frontend developer by ${D(6)}.` },
+  { on: 'qahot', from: T.qa, to: T.ops, date: 4, waits: ['hotfix'], crit: 'normal', confirmed: true,
     text: (D) => `QA will sign off hotfix 2.14.1 for deployment by ${D(4)}.` },
-  { on: 'hotfix', from: T.ops, to: T.support, date: 5, waits: ['verify'], crit: 'critical', confirmed: true,
+  { on: 'hotfix', from: T.ops, to: T.support, date: 5, waits: ['verify', 'email'], crit: 'critical', confirmed: true,
     text: (D) => `The DevOps engineer will deploy hotfix 2.14.1 to production by ${D(5)}.` },
-  { on: 'verify', from: T.support, to: T.customer, date: 6, waits: [], crit: 'critical', confirmed: true,
-    text: (D) => `Support will confirm corrected invoices with Northwind Corp by ${D(6)}, within the escalation SLA.` },
-  // the loop: Backend developer -> Tech lead -> Backend developer
-  { on: 'proto', from: T.be, to: T.lead, date: 3, waits: ['arch'], crit: 'high', confirmed: true,
-    moved: { from: 1, reason: 'The spec sign-off moved by two days.' },
-    text: (D) => `The backend developer will have the metering schema prototype ready for architecture review by ${D(3)}.` },
-  { on: 'arch', from: T.lead, to: T.be, date: 6, waits: ['schema'], crit: 'high', confirmed: true,
-    text: (D) => `The tech lead will sign off the metering architecture by ${D(6)}.` },
-  { on: 'pg', from: T.lead, to: T.be, date: 7, waits: ['schema'], crit: 'high', confirmed: true,
-    propose: { date: 9, reason: 'CloudHost moved the maintenance window to the 8th; the upgrade can only run inside it.' },
-    text: (D) => `The tech lead will have production on Postgres 15 by ${D(7)} so metering can use partitioned tables.` },
-  { on: 'schema', from: T.be, to: T.fe, date: 9, waits: ['dash'], crit: 'high', confirmed: true,
-    text: (D) => `The backend developer will have the usage tables and ingest pipeline live in staging by ${D(9)}.` },
-  { on: 'secrev', from: T.lead, to: T.ops, date: 12, waits: ['release'], crit: 'high', confirmed: true,
-    text: (D) => `The tech lead will complete the v3.0 billing security review by ${D(12)}.` },
-  { on: 'qav3', from: T.qa, to: T.ops, date: 13, waits: ['release'], crit: 'high', confirmed: true,
-    confidence: { level: 'low', note: 'The rating engine and the dashboard reach QA two days before the date at best.' },
-    text: (D) => `QA will sign off v3.0 regression and billing accuracy by ${D(13)}.` },
-  { on: 'docs', from: T.support, to: T.customers, date: 13, waits: [], crit: 'normal', confirmed: false,
+  { on: 'verify', from: T.support, to: T.customer, date: 8, waits: [], crit: 'critical', confirmed: true,
+    text: (D) => `Support will confirm corrected invoices with Northwind Corp by ${D(8)}, within the escalation SLA.` },
+  { on: 'schema', from: T.be, to: T.fe, date: 10, waits: ['dash'], crit: 'normal', confirmed: true,
+    propose: { date: 11, reason: 'The spec sign-off is waiting on the prototype, so the usage tables start later.' },
+    text: (D) => `The backend developer will have the usage tables and ingest pipeline live in staging by ${D(10)}.` },
+  { on: 'dash', from: T.fe, to: T.qa, date: 12, waits: ['qav3'], crit: 'normal', confirmed: true,
+    text: (D) => `The frontend developer will hand the usage dashboard to QA by ${D(12)}.` },
+  { on: 'qav3', from: T.qa, to: T.ops, date: 14, waits: ['release'], crit: 'normal', confirmed: true,
+    confidence: { level: 'low', note: 'The rating engine reaches QA two days before the date at best.' },
+    propose: { date: 15, reason: 'The rating engine reaches QA late, so billing accuracy needs one more day.' },
+    text: (D) => `QA will sign off v3.0 regression and billing accuracy by ${D(14)}.` },
+  { on: 'release', from: T.ops, to: T.customers, date: 15, waits: ['announce'], crit: 'critical', confirmed: true,
+    text: (D) => `The DevOps engineer will release v3.0 to production by ${D(15)}, the launch date announced to customers.` },
+  { on: 'pg', from: T.ops, to: T.support, date: 10, waits: ['docs'], crit: 'normal', confirmed: true,
+    text: (D) => `The DevOps engineer will have production on Postgres 15 by ${D(10)}, so support can write the failover runbook.` },
+  { on: 'docs', from: T.support, to: T.customers, date: 13, waits: ['announce'], crit: 'normal', confirmed: false,
     text: (D) => `Support will publish the usage billing help articles by ${D(13)}, before launch.` },
-  { on: 'release', from: T.ops, to: T.customers, date: 14, waits: ['announce'], crit: 'critical', confirmed: true,
-    text: (D) => `The DevOps engineer will release v3.0 to production by ${D(14)}, the launch date announced to customers.` },
+  { on: 'email', from: T.support, to: T.customer, date: 8, waits: [], crit: 'normal', confirmed: true,
+    text: (D) => `Support will send the invoice correction email to Northwind's affected accounts by ${D(8)}.` },
 ];
 
 // Exported for tests (src/seed/__tests__/scenario.test.js), which check the scenario holds together.
-export const SCENARIO = { TASKS, EVIDENCE, COMMITMENTS };
+// Track record: how the team's earlier promises turned out (v2.6 to v2.9, the last four months),
+// so the Track record tab has a history to show. Only the ledger entry is stored; these promises
+// are long closed and have no Jira issues. ago: days before today it closed; first/final: days
+// before the close that the date first promised and the final date fell (negative = after it).
+//   result: on_time | after_change | late | missed (engine/reliability.js)
+const PAST = [
+  [T.be, T.fe, 'on_time', 118, 2, 2], [T.be, T.qa, 'on_time', 96, 1, 1], [T.be, T.fe, 'late', 70, 0, -4],
+  [T.be, T.pm, 'on_time', 41, 3, 3], [T.be, T.fe, 'after_change', 20, -3, 0],
+  [T.ops, T.customers, 'late', 110, 0, -6], [T.ops, T.support, 'missed', 64, 0, -5], [T.ops, T.support, 'on_time', 35, 1, 1],
+  [T.ops, T.customers, 'late', 15, -5, -3],
+  [T.fe, T.qa, 'after_change', 100, -4, 1], [T.fe, T.qa, 'after_change', 55, -2, 0], [T.fe, T.qa, 'on_time', 25, 2, 2],
+  [T.qa, T.ops, 'on_time', 90, 0, 0], [T.qa, T.ops, 'on_time', 48, 1, 1], [T.qa, T.ops, 'on_time', 12, 2, 2],
+  [T.pm, T.be, 'on_time', 105, 4, 4], [T.pm, T.fe, 'late', 60, 0, -2],
+  [T.host, T.ops, 'late', 80, 0, -9], [T.host, T.ops, 'on_time', 30, 1, 1],
+  [T.support, T.customer, 'on_time', 44, 1, 1],
+];
+export const SCENARIO = { TASKS, EVIDENCE, COMMITMENTS, PAST };
+
+export function pastOutcomes(projectKey, today) {
+  const at = (n) => new Date(Date.parse(today) - n * 86400000).toISOString().slice(0, 10);
+  return PAST.map(([provider, recipient, result, ago, first, final], i) => {
+    const firstDate = at(ago + first);
+    const finalDate = at(ago + final);
+    const moves = firstDate < finalDate ? 1 : 0;
+    return { id: `demo-past-${projectKey}-${i}`, issueKey: null, provider, recipient, firstDate, finalDate, closedOn: at(ago), result,
+      moves, daysMoved: moves ? Math.round((Date.parse(finalDate) - Date.parse(firstDate)) / 86400000) : 0,
+      lateBy: ['late', 'missed'].includes(result) ? Math.max(0, -final) : 0, demo: true };
+  });
+}
 
 // ---------- who plays which role ----------
 
@@ -244,15 +282,26 @@ async function inBatches(items, size, fn) {
 export async function seed(projectKey, ownerAccountId, { step = 'issues', offset = 0, carry } = {}, today = new Date().toISOString().slice(0, 10)) {
   const D = (n) => addDays(today, n);
   if (step === 'issues') return seedIssues(projectKey, ownerAccountId, D);
-  if (step === 'commitments') return seedCommitments(projectKey, ownerAccountId, D, carry);
+  if (step === 'links') return seedLinks(projectKey, D, carry);
+  if (step === 'people') return seedPeople(projectKey, ownerAccountId, carry);
+  if (step === 'commitments') return seedCommitments(projectKey, ownerAccountId, D, carry, offset);
   if (step === 'evaluate') return seedEvaluate(projectKey, today, offset);
   throw new Error(`unknown seed step ${step}`);
 }
 
-// Step 1: the 20 tasks, their Blocks links and the evidence comments.
+// Step 1: the 20 tasks.
 async function seedIssues(projectKey, me, D) {
   const existing = await demoIssues(projectKey);
   if (existing.length) {
+    // A load that stopped part-way (for example, a step ran out of time) is finished instead of
+    // refused: when every demo task is there but not every promise, it carries on from the
+    // assignees, then records the promises that are missing.
+    const have = new Set(existing.map((i) => i.summary));
+    const promises = (await commitmentsForProject(projectKey, { which: 'all' })).filter((c) => c.demo).length;
+    if (TASKS.every((t) => have.has(t.summary)) && promises < COMMITMENTS.length) {
+      const key = Object.fromEntries(TASKS.map((t) => [t.id, existing.find((i) => i.summary === t.summary).key]));
+      return { step: 'issues', next: 'people', created: Object.values(key), resumed: true, carry: { keys: key } };
+    }
     return { error: `Demo data already exists (${existing.length} issues); use "Clear demo data" first to reload it.` };
   }
   // Creates a Task. If the project's create screen lacks Time tracking, Jira rejects the estimate
@@ -278,26 +327,14 @@ async function seedIssues(projectKey, me, D) {
   (await inBatches(rest, 5, create)).forEach((issue, i) => { createdById[rest[i].id] = issue; });
   const key = Object.fromEntries(TASKS.map((t) => [t.id, createdById[t.id].key]));
 
-  // In POST /issueLink the inwardIssue receives the outward phrase: "A blocks B".
-  const links = TASKS.flatMap((t) => t.blocks.map((b) => [key[t.id], key[b]]));
-  await inBatches(links, 6, ([a, b]) => jira(route`/rest/api/3/issueLink`, 'POST',
-    { type: { name: 'Blocks' }, inwardIssue: { key: a }, outwardIssue: { key: b } }));
-  await inBatches(EVIDENCE, 6, ([id, text]) => jira(route`/rest/api/3/issue/${key[id]}/comment`, 'POST', { body: adf(text(D)) }));
-  // Each task goes to the person playing its role (outside parties' tasks stay unassigned). A task
-  // that cannot be assigned (for example, the person lacks permission) simply stays unassigned.
-  const partner = await demoPartner(projectKey, me);
-  await inBatches(TASKS.filter((t) => !EXTERNAL.has(t.team)), 6, (t) =>
-    jira(route`/rest/api/3/issue/${key[t.id]}/assignee`, 'PUT', { accountId: playedBy(t.team, me, partner?.accountId) }).catch(() => null));
-  // The keys go back to the page and come back with the next step: Jira's search index can lag a
-  // few seconds behind new issues, so step 2 must not depend on finding them by search.
-  return { step: 'issues', next: 'commitments', created: Object.values(key), links: links.length,
-    partner: partner?.displayName ?? null, carry: { keys: key } };
+  // The keys go back to the page and come back with each next step: Jira's search index can lag a
+  // few seconds behind new issues, so later steps must not depend on finding them by search.
+  return { step: 'issues', next: 'links', created: Object.values(key), carry: { keys: key } };
 }
 
-// Step 2: the commitments (each quoted in a comment on its deliverable, as if captured from it)
-// and two confirmed decisions.
-async function seedCommitments(projectKey, me, D, carry) {
-  // Keys from step 1 (validated: must be issue keys of this project); search only as a fallback.
+// The demo's issue keys by task id: from the page (validated: issue keys of this project), or by
+// searching for the demo label when the page has none. Returns { key } or { error }.
+async function demoKeys(projectKey, carry) {
   const valid = (k) => typeof k === 'string' && k.startsWith(`${projectKey}-`) && /^[A-Z][A-Z0-9_]+-\d+$/.test(k);
   let key = Object.fromEntries(TASKS.map((t) => [t.id, carry?.keys?.[t.id]]).filter(([, k]) => valid(k)));
   if (Object.keys(key).length !== TASKS.length) {
@@ -305,13 +342,71 @@ async function seedCommitments(projectKey, me, D, carry) {
     key = Object.fromEntries(TASKS.map((t) => [t.id, bySummary[t.summary]]));
   }
   const missing = TASKS.filter((t) => !key[t.id]).map((t) => t.summary);
-  if (missing.length) return { error: `Demo issues missing: ${missing.join(', ')}. Clear the demo data and load it again.` };
-  if ((await commitmentsForProject(projectKey)).some((c) => c.demo)) return { step: 'commitments', next: 'evaluate', offset: 0 };
+  return missing.length ? { error: `Demo issues missing: ${missing.join(', ')}. Clear the demo data and load it again.` } : { key };
+}
+
+// Step 2: the Blocks links between the tasks and the evidence comments.
+async function seedLinks(projectKey, D, carry) {
+  const { key, error } = await demoKeys(projectKey, carry);
+  if (error) return { error };
+  // In POST /issueLink the inwardIssue receives the outward phrase: "A blocks B".
+  const links = TASKS.flatMap((t) => t.blocks.map((b) => [key[t.id], key[b]]));
+  await inBatches(links, 6, ([a, b]) => jira(route`/rest/api/3/issueLink`, 'POST',
+    { type: { name: 'Blocks' }, inwardIssue: { key: a }, outwardIssue: { key: b } }));
+  // A comment Jira refuses is left out; the load goes on.
+  await inBatches(EVIDENCE, 6, ([id, text]) => jira(route`/rest/api/3/issue/${key[id]}/comment`, 'POST', { body: adf(text(D)) }).catch(() => null));
+  return { step: 'links', next: 'people', links: links.length, carry: { keys: key } };
+}
+
+// Step 3: assignees, and the tasks already finished.
+async function seedPeople(projectKey, me, carry) {
+  const { key, error } = await demoKeys(projectKey, carry);
+  if (error) return { error };
+  // Each task goes to the person playing its role (outside parties' tasks stay unassigned). A task
+  // that cannot be assigned (for example, the person lacks permission) simply stays unassigned.
+  const partner = await demoPartner(projectKey, me);
+  await inBatches(TASKS.filter((t) => !EXTERNAL.has(t.team)), 6, (t) =>
+    jira(route`/rest/api/3/issue/${key[t.id]}/assignee`, 'PUT', { accountId: playedBy(t.team, me, partner?.accountId) }).catch(() => null));
+  // Tasks already finished (the Safari PDF fix) move to a Done status, so the map shows a delivered
+  // promise. Workflows differ between projects: the first transition into the "done" category is
+  // used. If there is none, or it needs a screen, the task stays open and that promise on track.
+  const finished = await inBatches(TASKS.filter((t) => t.done), 3, async (t) => {
+    try {
+      const r = await jira(route`/rest/api/3/issue/${key[t.id]}/transitions`);
+      const toDone = (r?.transitions ?? []).find((tr) => tr.to?.statusCategory?.key === 'done');
+      if (!toDone) return null;
+      await jira(route`/rest/api/3/issue/${key[t.id]}/transitions`, 'POST', { transition: { id: toDone.id } });
+      return key[t.id];
+    } catch { return null; }
+  });
+  return { step: 'people', next: 'commitments', partner: partner?.displayName ?? null,
+    // not "done": the page reads { done } as "loading finished"
+    finishedTasks: finished.filter(Boolean),
+    carry: { keys: key } };
+}
+
+// Step 4: the commitments (each quoted in a comment on its deliverable, as if captured from it)
+// and two confirmed decisions.
+// Recorded a few per call (offset), with fixed ids, so a call that is repeated or cut short never
+// makes a promise twice: one already stored is skipped.
+async function seedCommitments(projectKey, me, D, carry, offset = 0) {
+  const { key, error } = await demoKeys(projectKey, carry);
+  if (error) return { error };
+  if (offset === 0) {
+    // Demo promises left from an earlier load whose tasks are gone would hide nothing but clutter
+    // the board: they are removed first.
+    const current = new Set(Object.values(key));
+    const stale = (await commitmentsForProject(projectKey, { which: 'all' })).filter((c) => c.demo && !current.has(c.deliverableIssueKey));
+    await inBatches(stale, 5, deleteCommitment);
+  }
 
   const partner = (await demoPartner(projectKey, me))?.accountId ?? null;
   const now = new Date().toISOString();
   const earlier = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
-  await inBatches(COMMITMENTS.map((spec, order) => ({ spec, order })), 4, async ({ spec, order }) => {
+  const idOf = (order) => `cmt-demo-${projectKey}-${order}`;
+  const batch = COMMITMENTS.map((spec, order) => ({ spec, order })).slice(offset, offset + COMMIT_BATCH);
+  await inBatches(batch, 3, async ({ spec, order }) => {
+    if (await getCommitment(idOf(order))) return;   // already recorded by an earlier call
     const statement = spec.text(D);
     const { owner, recorder, contact } = castFor(spec, me, partner);
     // History as it would have built up: recorded and confirmed a few days ago, plus an accepted
@@ -333,12 +428,14 @@ async function seedCommitments(projectKey, me, D, carry) {
       Object.assign(extra, { confidence: spec.confidence.level, confidenceNote: spec.confidence.note, confidenceUpdatedAt: now });
       history.push({ type: 'confidence', at: now, by: owner, level: spec.confidence.level, note: spec.confidence.note });
     }
-    const source = await jira(route`/rest/api/3/issue/${key[spec.on]}/comment`, 'POST', { body: adf(`Agreed: ${statement}`) });
+    // The comment the promise was "captured from". If Jira refuses it, the promise still gets
+    // recorded, with the issue itself as its source.
+    const source = await jira(route`/rest/api/3/issue/${key[spec.on]}/comment`, 'POST', { body: adf(`Agreed: ${statement}`) }).catch(() => null);
     await putCommitment({
-      id: `cmt-${randomUUID()}`, type: 'commitment', projectKey, statement, providerTeam: spec.from, recipientTeam: spec.to,
+      id: idOf(order), type: 'commitment', projectKey, statement, providerTeam: spec.from, recipientTeam: spec.to,
       committedDate: D(spec.date), deliverableIssueKey: key[spec.on], dependentIssueKeys: spec.waits.map((w) => key[w]),
       ownerId: owner, criticality: spec.crit, ...(contact ? { escalationContactId: contact } : {}), risk: 'unknown', lifecycle: 'open',
-      sourceRef: { kind: 'comment', issueKey: key[spec.on], id: String(source.id) }, capturedAt: earlier(4), capturedBy: recorder,
+      sourceRef: source?.id ? { kind: 'comment', issueKey: key[spec.on], id: String(source.id) } : { kind: 'issue', issueKey: key[spec.on] }, capturedAt: earlier(4), capturedBy: recorder,
       history, ...extra, demo: true, seedOrder: order,
       ...(spec.confirmed
         ? { confirmation: 'confirmed', confirmedBy: owner, confirmedAt: now, authority: 'owner' }
@@ -346,23 +443,30 @@ async function seedCommitments(projectKey, me, D, carry) {
     });
   });
 
-  const decision = (statement, rules) => ({
-    id: `dec-${randomUUID()}`, type: 'decision', projectKey, statement, rules, status: 'active', revision: 1,
+  const next = offset + COMMIT_BATCH;
+  if (next < COMMITMENTS.length) {
+    return { step: 'commitments', next: 'commitments', offset: next, recorded: next, total: COMMITMENTS.length, carry: { keys: key } };
+  }
+
+  const decision = (n, statement, rules) => ({
+    id: `dec-demo-${projectKey}-${n}`, type: 'decision', projectKey, statement, rules, status: 'active', revision: 1,
     confirmation: 'confirmed', confirmedBy: me, confirmedAt: now, authority: 'owner',
     ownerId: me, sourceRef: { kind: 'issue', issueKey: key.release }, capturedAt: now, demo: true,
   });
   for (const d of [
-    decision('Billing changes reach customers only after the security review is approved.', [{
+    decision(1, 'Billing changes reach customers only after the security review is approved.', [{
       ruleId: 'r1', effect: 'REQUIRE', actionType: 'CUSTOMER_RELEASE', scope: { component: 'billing' },
       condition: { field: 'securityReviewStatus', op: 'EQUALS', value: 'APPROVED' } }]),
-    decision('Mock billing endpoints may be used for internal integration only.', [{
+    decision(2, 'Mock billing endpoints may be used for internal integration only.', [{
       ruleId: 'r1', effect: 'ALLOW_IF', actionType: 'USE_MOCK_ENDPOINTS', scope: { component: 'billing' },
       condition: { field: 'audience', op: 'EQUALS', value: 'internal' } }]),
   ]) await putDecision(d);
-  return { step: 'commitments', next: 'evaluate', offset: 0, commitments: COMMITMENTS.length };
+  // The team's track record from earlier releases (Track record tab).
+  await recordOutcome(projectKey, pastOutcomes(projectKey, D(0)));   // one write for all of them
+  return { step: 'commitments', next: 'evaluate', offset: 0, recorded: COMMITMENTS.length, total: COMMITMENTS.length };
 }
 
-// Step 3: scores the commitments, upstream first (the order of COMMITMENTS), a few per call, so
+// Step 5: scores the commitments, upstream first (the order of COMMITMENTS), a few per call, so
 // each one sees the risk of the promises it depends on.
 async function seedEvaluate(projectKey, today, offset) {
   const list = (await commitmentsForProject(projectKey)).filter((c) => c.demo)
@@ -371,17 +475,21 @@ async function seedEvaluate(projectKey, today, offset) {
   const next = offset + EVALUATE_BATCH;
   return next < list.length
     ? { step: 'evaluate', next: 'evaluate', offset: next, total: list.length }
-    : { step: 'evaluate', done: true, total: list.length };
+    : list.length < COMMITMENTS.length
+      ? { error: `Only ${list.length} of the ${COMMITMENTS.length} demo promises were recorded. Choose Load demo data again to finish.` }
+      : { step: 'evaluate', done: true, total: list.length };
 }
 
 // Removes the demo: its Jira issues (found by label) and the Covenant records that point at them.
 // Also recognises demo data loaded by earlier versions, which had no `demo` flag.
 export async function clearDemo(projectKey) {
   const keys = new Set((await demoIssues(projectKey)).map((i) => i.key));
-  const doomed = (await commitmentsForProject(projectKey)).filter((c) => c.demo || keys.has(c.deliverableIssueKey));
+  const doomed = (await commitmentsForProject(projectKey, { which: 'all' })).filter((c) => c.demo || keys.has(c.deliverableIssueKey));
   await inBatches(doomed, 5, deleteCommitment);
   const decisions = (await activeDecisions(projectKey)).filter((d) => d.demo || keys.has(d.sourceRef?.issueKey));
   await inBatches(decisions, 5, (d) => deleteDecision(d.id));
+  const ids = new Set(doomed.map((c) => c.id));
+  await removeOutcomes(projectKey, (o) => !o.demo && !ids.has(o.id));
   const failed = [];
   await inBatches([...keys], 5, async (key) => {
     try { await jira(route`/rest/api/3/issue/${key}?${new URLSearchParams({ deleteSubtasks: 'true' })}`, 'DELETE'); }

@@ -21,7 +21,7 @@ export async function executeApproved(executionId, accountId) {
   if (iv.status === 'done') return { result: 'already executed', stages: iv.stages };   // replay-safe
   if (a.used) return { error: 'execution id already used' };                            // single-use
   const c = await getCommitment(iv.commitmentId);
-  if (!c) return { error: 'commitment no longer exists' };
+  if (!c || c.archived) return { error: 'commitment no longer exists' };
 
   // Knowing the execution id is not enough: whoever triggers execution must themselves be able
   // to edit the deliverable (checked as the user, so Jira's own permissions apply).

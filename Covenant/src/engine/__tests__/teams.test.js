@@ -89,6 +89,13 @@ describe('filters', () => {
     expect(ids({ project: 'PLAT' })).toEqual(['p']);
     expect(ids({ includeProposed: false })).toEqual(['p', 'y', 'y2']);
   });
+  it('hides delivered promises when asked', () => {
+    const withDone = [...list, { ...platform, id: 'd', lifecycle: 'fulfilled' }];
+    const show = (f) => filterCommitments(withDone, f, '2026-12-10').map((c) => c.id);
+    expect(show({})).toContain('d');
+    expect(show({ includeDelivered: false })).not.toContain('d');
+    expect(activeFilterCount({ includeDelivered: false })).toBe(1);
+  });
   it('filters by due window and overdue', () => {
     expect(ids({ due: 'overdue' })).toEqual(['y2']);
     expect(ids({ due: '7' })).toEqual(['p', 'y2']);

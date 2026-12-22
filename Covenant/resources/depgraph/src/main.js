@@ -9,7 +9,10 @@
 //    Frame to exactly that, so there is no empty space under the map.
 //  - A new map opens at a readable zoom, scrolled to its most urgent box. After that, the zoom
 //    and scroll position are kept: selecting or clearing a selection never moves the view.
-//  - Arrows: at risk = red dotted line that flashes solid; breached = solid red.
+//  - Arrows, by the same rule as the board's warnings (alertFrom in src/engine/teams.js):
+//    critical (breached, or at risk with critical urgency) = bold red dotted line that flashes solid, large arrowhead;
+//    at risk = solid orange, large arrowhead;
+//    a Blocks link with no promise = magenta dashed, labelled "no promise" (a gap, not an urgency).
 //  - Legend: a popup opened with the "Legend" button next to the zoom buttons. It floats over the
 //    map (it does not scroll with it) and stays open across redraws until closed.
 //  - Selecting a box or an arrow greys out everything not connected to it; clicking it again,
@@ -24,8 +27,12 @@ const EVT = {
 };
 
 const SVG = 'http://www.w3.org/2000/svg';
-const LABEL = { breached: 'Breached', at_risk: 'At risk', proposed: 'Awaiting confirmation',
-  on_track: 'On track', delivered: 'Delivered', link: 'Blocks link', late: 'Blocks link, task finishes late' };
+const LABEL = { critical: 'Critical', breached: 'Breached', at_risk: 'At risk', proposed: 'Awaiting confirmation',
+  preview: 'Suggested (preview)', on_track: 'On track', delivered: 'Delivered',
+  link: 'Blocks link, no promise', late: 'Blocks link, no promise; the blocked task finishes late',
+  internal: 'Blocks link within one team', filtered: 'Blocks link; its promise is hidden by the filters' };
+const BIG_HEAD = new Set(['critical', 'breached', 'at_risk']);   // arrowheads that need to be seen
+const GAP = new Set(['link', 'late']);                           // Blocks links no promise covers
 const ARROW_STATUSES = Object.keys(LABEL);
 const READABLE = 0.9;   // smallest zoom a new map opens at, so its text can be read
 const root = document.getElementById('map');
@@ -75,14 +82,16 @@ window.addEventListener('resize', reportHeight);
 
 const markers = (svg) => {
   const defs = el('defs', {}, svg);
-  // At risk and breached share the red; at-risk box-edge segments are striped to tell them apart.
-  const hatch = el('pattern', { id: 'hatch-at_risk', width: 4, height: 4, patternUnits: 'userSpaceOnUse',
+  // Critical box-edge segments are striped red, like their dotted arrows, so they read apart from
+  // the solid colours (at risk is solid orange, on edges as on arrows).
+  const hatch = el('pattern', { id: 'hatch-critical', width: 4, height: 4, patternUnits: 'userSpaceOnUse',
     patternTransform: 'rotate(45)' }, defs);
   el('rect', { width: 4, height: 4, class: 'hatch-bg' }, hatch);
   el('rect', { width: 2, height: 4, class: 'hatch-fg' }, hatch);
   for (const s of ARROW_STATUSES) {
     // small arrowheads of a fixed size, whatever the line width
-    const m = el('marker', { id: `arrow-${s}`, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6,
+    const size = BIG_HEAD.has(s) ? 11 : 6;   // critical and at-risk arrowheads are larger
+    const m = el('marker', { id: `arrow-${s}`, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: size, markerHeight: size,
       markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' }, defs);
     el('path', { d: 'M0,1 L10,5 L0,9 z', class: `arrowhead s-${s}` }, m);
   }
@@ -141,11 +150,25 @@ const edgeSample = (side, status) => (svg) => {
   el('rect', { x: 6, y: 1, width: 22, height: 14, rx: 2, class: 'mini-box' }, svg);
   el('rect', { x: side === 'left' ? 6 : 23, y: 1, width: 5, height: 14, class: `seg s-${status}` }, svg);
 };
-const badgeSample = (level) => (svg) => {
-  const b = el('g', { class: `badge u-${level}` }, svg);
-  el('circle', { cx: 17, cy: 8, r: 7 }, b);
-  el('text', { x: 17, y: 12, 'text-anchor': 'middle' }, b).textContent = '!';
-};
+// The two warning symbols, the same as on the board and the issue panel (src/frontend/icons.jsx):
+//   critical: red circle with a white exclamation mark
+//   at risk:  orange triangle with a dark exclamation mark
+function criticalMark(parent, cx, cy, r = 8) {
+  const b = el('g', { class: 'badge critical' }, parent);
+  el('circle', { cx, cy, r }, b);
+  el('rect', { x: cx - 1.1, y: cy - r * 0.55, width: 2.2, height: r * 0.7, rx: 1, class: 'mark' }, b);
+  el('circle', { cx, cy: cy + r * 0.45, r: 1.2, class: 'mark' }, b);
+  return b;
+}
+function atRiskMark(parent, cx, cy, r = 9) {
+  const b = el('g', { class: 'badge at-risk' }, parent);
+  const h = r * 1.75;   // triangle height; its centre of gravity sits a little below cy
+  el('path', { d: `M${cx},${cy - h * 0.6} L${cx + r},${cy + h * 0.4} L${cx - r},${cy + h * 0.4} Z`, 'stroke-linejoin': 'round' }, b);
+  el('rect', { x: cx - 1.1, y: cy - h * 0.28, width: 2.2, height: h * 0.38, rx: 1, class: 'mark' }, b);
+  el('circle', { cx, cy: cy + h * 0.23, r: 1.2, class: 'mark' }, b);
+  return b;
+}
+const markSample = (kind) => (svg) => (kind === 'critical' ? criticalMark(svg, 17, 8, 7) : atRiskMark(svg, 17, 9, 8));
 const countSample = (troubled) => (svg) => {
   el('circle', { cx: 17, cy: 8, r: 7, class: `count${troubled ? ' troubled' : ''}` }, svg);
   el('text', { x: 17, y: 11.5, 'text-anchor': 'middle', class: 'count-text' }, svg).textContent = '2';
@@ -165,26 +188,28 @@ function legendPanel(parent, mode) {
 
   const section = (heading) => { const s = html('div', 'section', pop); html('div', 'heading', s, heading); return s; };
   const status = section('Arrow colour: the promise\'s status');
+  sample(status, 'Critical', lineSample('critical'), 'bold red dotted, flashing, large head: the date passed, or at risk with critical urgency');
+  sample(status, 'At risk', lineSample('at_risk'), 'solid orange, large head: forecast is late, or work it needs is');
   sample(status, 'On track', lineSample('on_track'), 'forecast meets the committed date');
-  sample(status, 'At risk', lineSample('at_risk'), 'red dotted, flashing: forecast is late, or work it needs is');
-  sample(status, 'Breached', lineSample('breached'), 'solid red: the date passed without delivery');
   sample(status, 'Awaiting confirmation', lineSample('proposed'), 'new; its owner has not confirmed it yet');
-  sample(status, 'Delivered', lineSample('delivered'), 'done');
+  sample(status, 'Delivered', lineSample('delivered'), 'cyan: done');
 
-  const urgency = section('Urgency');
+  const urgency = section('Warnings on boxes');
+  sample(urgency, 'Red circle', markSample('critical'), tasks ? 'the task delivers a critical promise' : 'the team owes a critical promise');
+  sample(urgency, 'Orange triangle', markSample('at_risk'), tasks ? 'a promise this task delivers is at risk' : 'a promise this team owes is at risk');
   sample(urgency, 'Bold arrow', lineSample('breached', ' hot'), 'carries a high or critical promise');
-  sample(urgency, 'Red !', badgeSample('critical'), tasks ? 'the task delivers a critical promise' : 'the team owes a critical promise');
-  sample(urgency, 'Orange !', badgeSample('high'), tasks ? 'the task delivers a high promise' : 'the team owes a high promise');
   sample(urgency, 'Number', countSample(false), 'the arrow carries that many promises of the same status');
-  sample(urgency, 'Pink number', countSample(true), 'those promises are at risk or breached');
+  sample(urgency, 'Orange number', countSample(true), 'those promises are at risk or critical');
 
   const boxes = section(tasks ? 'Task boxes' : 'Team boxes');
-  sample(boxes, 'Left edge', edgeSample('left', 'at_risk'), `one slice per arrow coming in, in its colour (striped = at risk)`);
+  sample(boxes, 'Left edge', edgeSample('left', 'critical'), 'one slice per arrow coming in, in its colour (striped red = critical, solid orange = at risk)');
   sample(boxes, 'Right edge', edgeSample('right', 'on_track'), 'one slice per arrow going out, in its colour');
   html('div', 'note', boxes, 'Between two boxes there is one arrow per status, so a pair with an at-risk and an on-track promise has two arrows.');
   if (tasks) {
-    sample(boxes, 'Grey arrow', lineSample('link'), 'A blocks B in Jira; no promise recorded');
-    sample(boxes, 'Red dotted arrow', lineSample('late'), 'B will finish after its due date');
+    sample(boxes, 'No promise', lineSample('link'), 'magenta dashed: A blocks B in Jira, but nobody promised a date. A gap to agree on, not an urgency');
+    sample(boxes, 'No promise, late', lineSample('late'), 'thicker: the same gap, and B will finish after its due date');
+    sample(boxes, 'Within one team', lineSample('internal'), 'thin grey: both tasks are the same team\'s, an internal step, not a promise between teams');
+    sample(boxes, 'Promise filtered out', lineSample('filtered'), 'grey dots: a promise covers this link, but the filters hide it');
   }
   const loopSec = section('Circular dependencies');
   sample(loopSec, 'Shaded frame', (svg) => { el('rect', { x: 3, y: 1, width: 28, height: 14, rx: 4, class: 'frame mini-frame' }, svg); },
@@ -231,6 +256,9 @@ function draw(data = {}) {
   const sel = selected ?? {};
   const active = sel.kind && sel.kind !== 'none';
   const touches = (e) => sel.kind === 'node' && (e.from === sel.id || e.to === sel.id);
+  // "Blocks without a promise": highlights every Jira link no promise covers
+  const isGap = (e) => e.strands.every((st) => GAP.has(st.status));
+  const inGaps = (e) => sel.kind === 'gaps' && isGap(e);
   const inSelLoop = (e) => sel.kind === 'loop' && e.loop === sel.id;
 
   // Loop frames, behind everything: a shaded box around teams (or tasks) whose promises go round in
@@ -251,7 +279,7 @@ function draw(data = {}) {
 
   const edgeLayer = el('g', {}, svg);
   for (const e of graph.edges) {
-    const isSel = (sel.kind === 'pair' && sel.id === e.id) || touches(e) || inSelLoop(e);
+    const isSel = (sel.kind === 'pair' && sel.id === e.id) || touches(e) || inSelLoop(e) || inGaps(e);
     const g = el('g', { class: `edge${isSel ? ' selected' : ''}${active && !isSel ? ' dim' : ''}`, tabindex: 0, role: 'button',
       'aria-label': mode === 'tasks' ? `${e.fromName} blocks ${e.toName}` : `${e.fromName} owes ${e.toName}: ${e.total} promise(s)` }, edgeLayer);
     for (const st of e.strands) {
@@ -265,12 +293,22 @@ function draw(data = {}) {
         ? `${mode === 'tasks' ? `${e.fromName} blocks ${e.toName}` : `${e.fromName} → ${e.toName}`}: ${promises.length} promise(s)\n`
           + promises.map((p) => `• ${p.deliverableIssueKey}: ${p.statement} (${LABEL[p.status] ?? p.status}, due ${p.committedDate}`
             + `${p.urgency && p.urgency.level !== 'none' ? `, ${p.urgency.level} ${p.urgency.score}` : ''})`).join('\n')
-        : `${e.fromName} blocks ${e.toName}${st.status === 'late' ? `\n${e.toName} will finish after its due date` : ''}`);
+        // No promise on screen: the tooltip says which kind of link it is, so a grey arrow (no promise
+        // needed, or one hidden by the filters) is never read as a gap; only magenta ones are gaps.
+        : `${e.fromName} blocks ${e.toName}\n${LABEL[st.status] ?? ''}`
+          + `${st.status === 'internal' ? ': a step inside one role, no promise needed' : ''}`
+          + `${st.status === 'late' ? `\n${e.toName} will finish after its due date` : ''}`);
+      // A Blocks link no promise covers says so on the arrow (task map).
+      if (GAP.has(st.status) && st.labelX !== undefined) {
+        const tag = el('g', { class: 'gap-tag' }, sg);
+        el('rect', { x: st.labelX - 27, y: st.labelY - 7, width: 54, height: 14, rx: 7 }, tag);
+        el('text', { x: st.labelX, y: st.labelY + 3.5, 'text-anchor': 'middle' }, tag).textContent = 'no promise';
+      }
       // Number only when this arrow carries more than one promise of the same status; pink when
-      // those promises are at risk or breached.
+      // those promises are at risk or critical.
       if ((st.count ?? 0) > 1) {
         const label = el('g', { class: 'label' }, sg);
-        const troubled = st.status === 'at_risk' || st.status === 'breached';
+        const troubled = BIG_HEAD.has(st.status);
         el('circle', { cx: st.labelX, cy: st.labelY, r: 8, class: `count${troubled ? ' troubled' : ''}` }, label);
         el('text', { x: st.labelX, y: st.labelY + 3.5, 'text-anchor': 'middle' }, label).textContent = String(st.count);
       }
@@ -284,7 +322,8 @@ function draw(data = {}) {
     const isSel = sel.kind === 'node' && sel.id === n.id;
     const linked = (sel.kind === 'pair' && graph.edges.some((e) => e.id === sel.id && (e.from === n.id || e.to === n.id)))
       || (sel.kind === 'node' && graph.edges.some((e) => touches(e) && (e.from === n.id || e.to === n.id)))
-      || (sel.kind === 'loop' && n.loop === sel.id);
+      || (sel.kind === 'loop' && n.loop === sel.id)
+      || (sel.kind === 'gaps' && graph.edges.some((e) => isGap(e) && (e.from === n.id || e.to === n.id)));
     const g = el('g', { class: `node ${n.kind}${isSel ? ' selected' : ''}${active && !isSel && !linked ? ' dim' : ''}`,
       tabindex: 0, role: 'button', 'aria-label': n.kind === 'task' ? `Task ${n.name}` : `Team ${n.name}` }, nodeLayer);
     el('rect', { x: n.x, y: n.y, width: n.w, height: n.h, rx: 6, class: 'box' }, g);
@@ -295,11 +334,11 @@ function draw(data = {}) {
     n.lines.forEach((ln, i) => {
       el('text', { x: n.x + 14, y: n.y + 19 + i * 16, class: ln.cls }, g).textContent = ln.text;
     });
-    if (n.hot) {   // red (critical) or orange (high) badge: urgent promises owed by this team / on this task
-      const b = el('g', { class: `badge u-${n.hotLevel}` }, g);
-      el('circle', { cx: n.x + n.w - 3, cy: n.y + 3, r: 8 }, b);
-      el('text', { x: n.x + n.w - 3, y: n.y + 7, 'text-anchor': 'middle' }, b).textContent = '!';
-    }
+    // Warnings on the top-right corner: red circle = owes (or delivers) a critical promise;
+    // orange triangle = one of those promises is at risk. Both can show, the circle outermost.
+    const critical = (n.critical ?? 0) > 0;
+    if (critical) criticalMark(g, n.x + n.w - 3, n.y + 3);
+    if (n.atRisk) atRiskMark(g, n.x + n.w - (critical ? 24 : 3), n.y + 3);
     if (n.loop) {  // ⟲ badge, top-left: this box is part of a circular dependency
       const b = el('g', { class: 'badge loop' }, g);
       el('rect', { x: n.x + 12, y: n.y - 8, width: 18, height: 16, rx: 4 }, b);   // on the top border, clear of the edge colours
@@ -308,8 +347,8 @@ function draw(data = {}) {
     title(g, n.kind === 'task'
       ? `${n.name}: ${n.summary ?? ''}${n.team ? `\nTeam: ${n.team}` : ''}\n${n.dueDate ? `Due ${n.dueDate}` : 'No due date'}`
         + `${n.loop ? '\n⟲ Part of a circular dependency' : ''}`
-        + `${n.hot ? `\nDelivers ${n.hot} high or critical promise(s)` : ''}\nClick for its promises`
-      : `${n.name}${n.loop ? '\n⟲ Part of a circular dependency' : ''}${n.hot ? `\n${n.hot} high or critical promise(s) owed` : ''}\nPromised to others: ${n.owes} (${n.owesTroubled} at risk or breached)`
+        + `${n.critical ? `\n${n.critical} critical promise(s)` : ''}${n.atRisk ? `\n${n.atRisk} promise(s) at risk` : ''}\nClick for its promises`
+      : `${n.name}${n.loop ? '\n⟲ Part of a circular dependency' : ''}${n.critical ? `\nOwes ${n.critical} critical promise(s)` : ''}${n.atRisk ? `\nOwes ${n.atRisk} promise(s) at risk` : ''}\nPromised to others: ${n.owes} (${n.owesTroubled} at risk or breached)`
         + `\nWaiting on others: ${n.owed} (${n.owedTroubled} at risk or breached)\nClick for its promises`);
     onActivate(g, () => select(isSel ? { kind: 'none' } : { kind: 'node', id: n.id, name: n.name }));
   }
@@ -329,8 +368,7 @@ function draw(data = {}) {
   scale = Math.max(Math.min(READABLE, 1.2), fitScale(canvas, graph));
   svg.setAttribute('width', Math.round(graph.width * scale));
   svg.setAttribute('height', Math.round(graph.height * scale));
-  const rank = { critical: 2, high: 1 };
-  const focus = [...graph.nodes].sort((a, b) => (rank[b.hotLevel] ?? 0) - (rank[a.hotLevel] ?? 0) || a.x - b.x)[0];
+  const focus = [...graph.nodes].sort((a, b) => (b.critical ?? 0) - (a.critical ?? 0) || (b.atRisk ?? 0) - (a.atRisk ?? 0) || a.x - b.x)[0];
   canvas.scrollLeft = Math.max(0, (focus.x + focus.w / 2) * scale - canvas.clientWidth * 0.35);
   canvas.scrollTop = Math.max(0, (focus.y + focus.h / 2) * scale - canvas.clientHeight / 2);
 }

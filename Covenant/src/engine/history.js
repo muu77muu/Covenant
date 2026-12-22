@@ -11,6 +11,7 @@
 //   change_accepted  - the other side accepted it (change, fromDate, toDate)
 //   change_rejected  - the other side rejected it (change, note)
 //   intervention     - an approved recovery was carried out (written by src/execution/stages.js)
+//   archived         - a project admin archived it (reason); restored - brought back
 
 export const HISTORY_LIMIT = 60;   // oldest entries are dropped beyond this, to keep each record small
 
@@ -45,6 +46,8 @@ export function describeEvent(h, name = () => null) {
     case 'change_accepted': return `Change accepted${suffix}: ${describeChange(h.change)}`;
     case 'change_rejected': return `Change rejected${suffix}${h.note ? `: ${h.note}` : ''}`;
     case 'nudge': return `Owner asked for an update${suffix}`;
+    case 'archived': return `Archived${suffix}${h.reason ? `: ${h.reason}` : ''}`;
+    case 'restored': return `Restored${suffix}`;
     case 'intervention': return `Recovery carried out: ${h.change ?? ''}${h.taskKey ? ` (${h.taskKey})` : ''}`;
     default: return String(h.type);
   }

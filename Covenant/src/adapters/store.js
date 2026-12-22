@@ -52,8 +52,10 @@ export const putCommitment = async (c) => {
   c.indexedImpactKeys = indexedImpactKeys;
   await rememberProject(c.projectKey);
   // Keep the promise's copy in Teamwork Graph up to date (does nothing until an admin connects the
-  // Covenant connector, and nothing when no searchable detail changed). Never throws.
-  await publishCommitment(c);
+  // Covenant connector, and nothing when no searchable detail changed). Never throws. An archived
+  // promise is taken out of the graph, and goes back in when it is restored.
+  if (c.archived) await unpublishCommitments([c.id]);
+  else await publishCommitment(c);
 };
 
 export const getCommitment = async (id) => (await kvs.entity('commitment').get(id))?.doc;
@@ -82,11 +84,13 @@ export const commitmentsByRisk = async (projectKey, risk, cursor) => {
   return q.getMany();   // { results, nextCursor }
 };
 
-// Every commitment in a project, whatever its risk state (used by the project inbox).
-export const commitmentsForProject = async (projectKey) => {
+// Every commitment in a project, whatever its risk state. Archived ones (hidden, restorable, see
+// actions/remove.js) are left out unless asked for: which: 'active' (default) | 'archived' | 'all'.
+export const commitmentsForProject = async (projectKey, { which = 'active' } = {}) => {
   const rows = await collect(kvs.entity('commitment').query()
     .index('by-project-risk', { partition: [projectKey] }).limit(100));
-  return rows.map((r) => r.value.doc);
+  const all = rows.map((r) => r.value.doc);
+  return which === 'all' ? all : all.filter((c) => Boolean(c.archived) === (which === 'archived'));
 };
 
 export const listProjects = async () => (await kvs.get(PROJECTS_KEY)) ?? [];
@@ -156,3 +160,40 @@ export async function acknowledgeLoop(loopId, ack) {
   const kept = Object.fromEntries(Object.entries(all).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, 200));
   await kvs.set(LOOP_ACKS_KEY, kept);
 }
+
+// ---------- track record (how promises turned out) ----------
+// One small entry per closed promise (delivered, or missed its date), per project, under a plain KVS
+// key. Kept apart from the promise itself, so the track record survives when a promise is archived
+// or deleted: "how reliable is this team" should not change because someone tidied up.
+// Entry: { id, issueKey, provider, recipient, firstDate, finalDate, closedOn, result, moves, daysMoved, demo? }
+// (result: on_time | after_change | late | missed; see engine/reliability.js)
+const OUTCOMES_LIMIT = 800;   // newest kept; about 150 bytes each, well inside one KVS value
+const outcomesKey = (projectKey) => `covenant:outcomes:${projectKey}`;
+export const outcomesForProject = async (projectKey) => (await kvs.get(outcomesKey(projectKey))) ?? [];
+// entry: one outcome, or an array of them (written at once)
+export async function recordOutcome(projectKey, entry) {
+  const entries = Array.isArray(entry) ? entry : [entry];
+  const ids = new Set(entries.map((e) => e.id));
+  const list = (await outcomesForProject(projectKey)).filter((o) => !ids.has(o.id));   // one entry per promise
+  await kvs.set(outcomesKey(projectKey), [...list, ...entries].slice(-OUTCOMES_LIMIT));
+}
+export async function removeOutcomes(projectKey, keep) {
+  await kvs.set(outcomesKey(projectKey), (await outcomesForProject(projectKey)).filter(keep));
+}
+
+// ---------- Blocks links already prompted ("A-1>A-2") ----------
+// A new Blocks link between teams with no promise gets one comment asking for one, never two.
+const promptedKey = (projectKey) => `covenant:link-prompted:${projectKey}`;
+export async function markLinkPrompted(projectKey, id) {
+  const list = (await kvs.get(promptedKey(projectKey))) ?? [];
+  if (list.includes(id)) return false;
+  await kvs.set(promptedKey(projectKey), [...list, id].slice(-500));
+  return true;
+}
+
+// ---------- team leads (per project) ----------
+// { [teamKey]: { name, leads: [accountId] } }. A project admin names them on the board (Teams tab);
+// a lead may act for their team's promises like an owner or requester would (adapters/permissions.js).
+const leadsKey = (projectKey) => `covenant:team-leads:${projectKey}`;
+export const teamLeads = async (projectKey) => (await kvs.get(leadsKey(projectKey))) ?? {};
+export const setTeamLeads = async (projectKey, value) => kvs.set(leadsKey(projectKey), value);
