@@ -71,7 +71,7 @@ Covenant is built only on **Forge** (UI Kit, Node.js 22 runtime, Forge storage) 
 | Forge module | Purpose |
 |---|---|
 | `rovo:agent` (Covenant Commitments Agent) | Conversational agent: capture, investigate, recover |
-| `action` × 15 | Rovo actions the agent calls, one for each step of a promise's life (see below) |
+| `action` × 16 | Rovo actions the agent calls, one for each step of a promise's life (see below) |
 | `graph:connector` | Writes every promise into Teamwork Graph as a document linked to its Jira issues, so Rovo Search and Chat can find it |
 | `jira:issuePanel` | "Covenant commitments & decisions" panel: confirm, set forecast, urgency with reasons, set criticality and escalation contact, approve/reject proposals |
 | `jira:projectPage` | "Covenant cross-team commitments": the operator board for one project: visual dependency map, filters, commitments table with Confirm and Re-check, **New commitment** form, team pairs, teams and chains; demo-data load and clear |
@@ -89,7 +89,7 @@ Graph scopes `read:graph:issue:jira`, `read:graph:team:atlassian`, `read:graph:b
 `read:graph:commit:external`, `read:graph:build:external`, and the connector scopes
 `read:object:jira`, `write:object:jira`, `delete:object:jira`.
 
-**Bonus: Best Agents.** The app ships a `rovo:agent` module (the bonus requirement) with 15
+**Bonus: Best Agents.** The app ships a `rovo:agent` module (the bonus requirement) with 16
 `action` modules that it calls as tools, covering every moment of a promise's life. Actions that
 change something are declared `CREATE` or `UPDATE`, so Rovo asks the person to confirm before they
 run, and each one checks the same permissions as the board and the panel.
@@ -101,7 +101,7 @@ run, and each one checks the same permissions as the board and the panel.
 | Agree | `capture-agreement`, `confirm-commitment` | Turns a comment into a proposed promise or decision; the owner or a project admin confirms it |
 | Track | `investigate-risk`, `check-delivery-evidence`, `set-confidence` | Why it is at risk; Teamwork Graph evidence (is code moving, who owns it); the owner's own confidence |
 | Plan | `simulate-slip`, `get-team-dependencies` | What moves if it slips N days (other teams' promises, Jira releases); who owes what to whom |
-| Renegotiate | `propose-change`, `respond-to-change` | Ask for a new date or wording with a reason; the other side accepts or rejects |
+| Renegotiate | `propose-change`, `preview-change`, `respond-to-change` | Ask for a new date or wording with a reason; see the knock-on changes; the other side accepts or rejects, optionally moving everything downstream in one go |
 | Recover | `evaluate-recovery-option`, `submit-recovery-proposal`, `execute-approved-recovery` | Options checked against confirmed decisions; a person approves; Covenant carries it out |
 | Follow up | `nudge-owner` | @mentions the owner on the issue to ask for an update (once a day per promise) |
 
@@ -194,6 +194,14 @@ Not entered: MCP and Marketplace bonuses.
      the other side, or a project admin, accepts or rejects it, and the date only moves once accepted),
      **Confidence** (the owner says high, medium or low; low marks it at risk before any date slips) and
      **History** (recorded, confirmed, status changes, changes proposed and accepted).
+     **Accepting a new date opens Review changes:** every promise waiting on it that would no longer fit,
+     with its new date (each waiting team still needs its own remaining work after the one before
+     lands), the Jira due dates that should follow, releases that would ship late, and who will be
+     told. Untick anything to leave it, then **Confirm N changes** once. Promises you may change are
+     moved at once (you are the side waiting for them, or a project admin); the others are proposed to
+     their other side. Everyone involved gets **one** summary comment, not one per promise, and the
+     re-scoring that follows stays quiet. Try it on QA's proposed hotfix date: the hotfix deployment
+     and the Northwind promise move with it.
      In the demo, the tech lead has proposed moving the Postgres upgrade after CloudHost's new window:
      it is listed under **Needs attention** with **Review**. QA has set its confidence in the v3.0 sign-off
      to low, and the prototype's date already moved once.

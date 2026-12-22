@@ -85,6 +85,7 @@ modules:
           simulate-slip,
           propose-change,
           respond-to-change,
+          preview-change,
           nudge-owner
         ]
   action:
@@ -372,6 +373,11 @@ modules:
           type: string
           required: true
           description: "accept or reject"
+        includeKnockOn:
+          title: Include knock-on changes
+          type: boolean
+          required: false
+          description: "When accepting a new date, also move the promises that wait on it and their Jira due dates, with one summary comment"
         note:
           title: Note
           type: string
@@ -398,6 +404,27 @@ modules:
           type: string
           required: false
           description: "Optional note added to the request, at most 400 characters"
+    - key: preview-change
+      name: Preview knock-on changes
+      function: act-preview-change
+      actionVerb: GET
+      description: "Shows what else must move if a promise gets a new date: the promises waiting on it and their new dates, Jira due dates, late releases, and who would be told. Uses the waiting change when no date is given."
+      inputs:
+        commitmentId:
+          title: Commitment
+          type: string
+          required: false
+          description: "Commitment id (from investigate-risk or get-attention). Give this or issueKey."
+        issueKey:
+          title: Deliverable issue
+          type: string
+          required: false
+          description: "Issue key of the promise's deliverable, when it has a single open promise"
+        newDate:
+          title: New date
+          type: string
+          required: false
+          description: "YYYY-MM-DD; leave out to preview the change waiting on the promise"
   function:
     - { key: panel-resolver, handler: resolvers/panel.handler }
     - { key: teammap-resolver, handler: resolvers/teammap.handler }
@@ -419,6 +446,7 @@ modules:
     - { key: act-propose-change, handler: actions/index.proposeChange }
     - { key: act-respond-change, handler: actions/index.respondToChange }
     - { key: act-nudge, handler: actions/index.nudge }
+    - { key: act-preview-change, handler: actions/index.previewChange }
     - { key: graph-connection, handler: triggers/graphConnection.handler }
 resources:
   - { key: panel, path: src/frontend/panel.jsx }

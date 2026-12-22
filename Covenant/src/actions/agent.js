@@ -5,6 +5,7 @@ import { nudgeOwner } from '../triggers/notify.js';
 import { proposeChangeCore, decideChangeCore, setConfidenceCore } from './changes.js';
 import { checkEvidence, dueSoon } from './evidence.js';
 import { findSuggestions } from './suggestions.js';
+import { previewChangeSetCore, applyChangeSetCore } from './changeSet.js';
 import { mayDecide } from '../engine/changes.js';
 import { teamsOf, statusOf, teamLoops, loopWayOut, overloadedTeams } from '../engine/teams.js';
 import { describeReasons } from '../engine/risk.js';
@@ -177,11 +178,34 @@ export async function deliveryEvidenceCore({ commitmentId, issueKey, projectKey 
 const unwrap = (r) => { if (r.error) throw new Error(r.error); return r; };
 export const proposeChangeAction = async (p, accountId) => unwrap(await proposeChangeCore(await resolveCommitment(p),
   { newDate: p.newDate || undefined, newStatement: p.newStatement || undefined, reason: p.reason }, accountId));
+// Accepting a new date: with includeKnockOn the promises waiting on it (and their Jira due dates)
+// move too, in one change set with one summary comment. Without it, the agent gets the knock-on
+// plan back so it can tell the person what else would have to move, and offer to include it.
 export const respondToChangeAction = async (p, accountId) => {
   const decision = String(p.decision ?? '').toLowerCase();
   if (!['accept', 'reject'].includes(decision)) throw new Error('decision must be accept or reject');
-  return unwrap(await decideChangeCore(await resolveCommitment(p), { accept: decision === 'accept', note: p.note }, accountId));
+  const c = await resolveCommitment(p);
+  if (decision === 'accept' && (p.includeKnockOn === true || String(p.includeKnockOn).toLowerCase() === 'true')) {
+    return unwrap(await applyChangeSetCore(c, { note: p.note }, accountId));
+  }
+  const knockOn = decision === 'accept' && c.pendingChange?.newDate ? (await previewChangeSetCore(c, {}, accountId)).plan : null;
+  const r = unwrap(await decideChangeCore(c, { accept: decision === 'accept', note: p.note }, accountId));
+  if (!knockOn?.promises.length) return r;
+  return { ...r, knockOnNotApplied: knockOn.promises.map((x) => ({ deliverableIssueKey: x.deliverableIssueKey,
+    from: x.provider, to: x.recipient, committedDate: x.oldDate, wouldNeed: x.newDate })),
+  hint: 'These promises wait on it and are now likely late. Propose new dates for them, or next time accept with includeKnockOn.' };
 };
+
+// preview-change: the knock-on plan for the change waiting on a promise, or for a date being considered.
+export async function previewChangeAction(p, accountId) {
+  const r = unwrap(await previewChangeSetCore(await resolveCommitment(p), { newDate: p.newDate || undefined }, accountId));
+  if (!r.plan) return r;
+  const { plan } = r;
+  return { root: plan.root, mustMove: plan.promises.map((x) => ({ deliverableIssueKey: x.deliverableIssueKey,
+    statement: x.statement, from: x.provider, to: x.recipient, oldDate: x.oldDate, newDate: x.newDate, movesBy: x.movesBy,
+    via: x.via, how: x.mode === 'apply' ? 'moved at once' : x.mode === 'propose' ? 'proposed to its other side' : `not changed: ${x.note}` })),
+  jiraDueDates: plan.tasks, releasesLate: plan.releases, peopleTold: plan.notify.length, canApply: r.canApply };
+}
 export const setConfidenceAction = async (p, accountId) => unwrap(await setConfidenceCore(await resolveCommitment(p),
   { level: String(p.level ?? '').toLowerCase(), note: p.note }, accountId));
 

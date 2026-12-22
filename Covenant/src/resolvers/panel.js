@@ -14,6 +14,7 @@ import { deliveryContext, cloudIdFrom } from '../adapters/teamworkGraph.js';
 import { CRITICALITY } from '../engine/urgency.js';
 import { teamsOf } from '../engine/teams.js';
 import { saveEvidence } from '../actions/evidence.js';
+import { previewChangeSetCore, applyChangeSetCore } from '../actions/changeSet.js';
 
 // Backend for the "Covenant" issue panel (src/frontend/panel.jsx).
 // Resolvers run as the app, so every mutating call checks the user's authority explicitly.
@@ -153,6 +154,18 @@ resolver.define('proposeChange', safe(async ({ payload = {}, context }) => {
 resolver.define('decideChange', safe(async ({ payload = {}, context }) => {
   const c = await commitmentOnIssue(payload.id, context);
   return c ? decideChangeCore(c, payload, context.accountId) : { error: 'not_found' };
+}));
+
+// Knock-on changes of the change waiting on a promise, and accepting it with them in one go
+// (src/actions/changeSet.js). The panel reviews the same plan as the board.
+resolver.define('previewChange', safe(async ({ payload = {}, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  return c ? previewChangeSetCore(c, payload, context.accountId) : { error: 'not_found' };
+}));
+
+resolver.define('applyChangeSet', safe(async ({ payload = {}, context }) => {
+  const c = await commitmentOnIssue(payload.id, context);
+  return c ? applyChangeSetCore(c, payload, context.accountId) : { error: 'not_found' };
 }));
 
 resolver.define('setConfidence', safe(async ({ payload = {}, context }) => {

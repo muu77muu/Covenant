@@ -4,7 +4,7 @@ import { executeApproved } from '../execution/execute.js';
 import { cloudIdFrom } from '../adapters/teamworkGraph.js';
 import { teamDependenciesCore } from './teams.js';
 import { attentionCore, confirmCommitmentCore, resolveCommitment, simulateSlipCore, suggestCore, deliveryEvidenceCore,
-  proposeChangeAction, respondToChangeAction, setConfidenceAction, nudgeOwnerCore } from './agent.js';
+  proposeChangeAction, respondToChangeAction, setConfidenceAction, nudgeOwnerCore, previewChangeAction } from './agent.js';
 
 // Rovo action handlers are plain Forge functions: the inputs arrive in `payload` and the calling
 // user is in the second argument's `principal` (unlike resolvers, which get `context.accountId`).
@@ -32,3 +32,4 @@ export const simulateSlip    = safe((p) => simulateSlipCore(p));
 export const proposeChange   = safe((p, who) => proposeChangeAction(p, who));
 export const respondToChange = safe((p, who) => respondToChangeAction(p, who));
 export const nudge           = safe((p, who) => nudgeOwnerCore(p, who));
+export const previewChange   = safe((p, who) => previewChangeAction(p, who));

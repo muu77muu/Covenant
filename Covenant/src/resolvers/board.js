@@ -9,6 +9,7 @@ import { fetchIssue } from '../adapters/jira.js';
 import { searchIssues } from '../adapters/jiraSearch.js';
 import { findSuggestions } from '../actions/suggestions.js';
 import { confirmCommitmentCore } from '../actions/agent.js';
+import { previewChangeSetCore, applyChangeSetCore } from '../actions/changeSet.js';
 import { checkEvidence, dueSoon } from '../actions/evidence.js';
 import { getConnection, publishCommitments } from '../adapters/graphConnector.js';
 import { queryKeys, cloudIdFrom } from '../adapters/teamworkGraph.js';
@@ -192,6 +193,23 @@ export function defineBoard(resolver, scopeOf) {
     const c = await scopedCommitment(payload.id, scopeOf(context));
     if (!c) return fail('Commitment not found.');
     return decideChangeCore(c, payload, context.accountId);
+  }));
+
+  // Review changes: the knock-on changes of a new date (engine/cascade.js), then accepting the
+  // change with the ones the person ticked, with one confirmation and one summary comment.
+  //   previewChange  { id, newDate? }  plan for the change waiting on it, or for a date being proposed
+  //   applyChangeSet { id, include?, tasks?, note? }
+  resolver.define('previewChange', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context));
+    if (!c) return fail('Commitment not found.');
+    return previewChangeSetCore(c, { newDate: typeof payload.newDate === 'string' ? payload.newDate : undefined }, context.accountId);
+  }));
+
+  resolver.define('applyChangeSet', safe(async ({ payload = {}, context }) => {
+    const c = await scopedCommitment(payload.id, scopeOf(context));
+    if (!c) return fail('Commitment not found.');
+    const ids = (v) => (Array.isArray(v) ? v.map(String).slice(0, 100) : undefined);
+    return applyChangeSetCore(c, { include: ids(payload.include), tasks: ids(payload.tasks), note: payload.note }, context.accountId);
   }));
 
   // The owner's confidence that the promise makes its date (high, medium, low).

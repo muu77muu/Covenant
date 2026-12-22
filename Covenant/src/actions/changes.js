@@ -30,7 +30,9 @@ export async function proposeChangeCore(c, input = {}, accountId) {
       + (canAccept ? ' As a project admin you can also accept it yourself.' : '') };
 }
 
-export async function decideChangeCore(c, { accept, note } = {}, accountId) {
+// opts.notify false: the caller tells everyone itself (a change set posts one summary comment).
+// opts.reevaluate false: the caller re-scores afterwards (a change set does it once for all).
+export async function decideChangeCore(c, { accept, note } = {}, accountId, { notify = true, reevaluate: rescore = true } = {}) {
   if (!c.pendingChange) return { error: 'There is no change waiting for an answer on this promise.' };
   const admin = await isProjectAdmin(c.projectKey);
   if (!mayDecide(c, accountId, admin)) {
@@ -39,9 +41,9 @@ export async function decideChangeCore(c, { accept, note } = {}, accountId) {
   const change = c.pendingChange;
   decideChange(c, { accept: Boolean(accept), note }, accountId, authorityOf(c, accountId));
   await putCommitment(c);
-  if (change.proposedBy !== accountId) await notifyChangeDecided(c, change, Boolean(accept), accountId);
+  if (notify && change.proposedBy !== accountId) await notifyChangeDecided(c, change, Boolean(accept), accountId);
   // A new date changes the risk of this promise and of the promises that wait on it.
-  await reevaluate(c.id, undefined, { cascade: Boolean(accept) });
+  if (rescore) await reevaluate(c.id, undefined, { cascade: Boolean(accept) });
   return { ok: true, accepted: Boolean(accept),
     message: accept ? `Change accepted. The promise is now due on ${c.committedDate}.` : 'Change rejected. The promise keeps its date and wording.' };
 }

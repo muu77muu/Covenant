@@ -241,16 +241,27 @@ export const Board = ({ title, intro, adminActions }) => {
         return loopGroup.members.includes(teamKey(t.provider.name)) && loopGroup.members.includes(teamKey(t.recipient.name)); }),
       () => setLoopSel(null));
   } else if (mapMode === 'tasks' && taskSel) {
+    // A grey arrow is a Jira Blocks link with no promise behind it, so the team map cannot show
+    // it (the team map only draws promises). Offer to record the missing promise, pre-filled
+    // with both tasks and their teams.
+    const isLink = taskSel.kind !== 'node';
+    const teamOn = (k) => taskGraph?.nodes?.find((n) => n.id === k)?.team ?? '';
     mapPanel = {
-      heading: taskSel.kind === 'node' ? `Promises on ${taskSel.id}` : `${taskSel.from} blocks ${taskSel.to}`,
+      heading: isLink ? `${taskSel.from} blocks ${taskSel.to}` : `Promises on ${taskSel.id}`,
       actions: (
         <Inline space="space.100" alignBlock="center">
-          {issueLink(taskSel.kind === 'node' ? taskSel.id : taskSel.from)}
+          {issueLink(isLink ? taskSel.from : taskSel.id)}
+          {isLink && taskCommitments.length === 0 && (
+            <Button spacing="compact" onClick={() => setCreating({ deliverableIssueKey: taskSel.from, dependentIssueKeys: [taskSel.to],
+              providerTeam: teamOn(taskSel.from), recipientTeam: teamOn(taskSel.to) })}>Record a promise for this link</Button>
+          )}
           {closeButton(() => setTaskSel(null))}
         </Inline>
       ),
       list: taskCommitments,
-      empty: 'No promise between teams is recorded on this. Use New commitment to add one.',
+      empty: isLink
+        ? 'This is a Jira Blocks link with no promise behind it, so it does not appear on the team map. Record a promise to track it.'
+        : 'No promise between teams is recorded on this. Use New commitment to add one.',
     };
   } else if (mapMode === 'teams' && pairEdge) {
     mapPanel = {
@@ -590,7 +601,8 @@ export const Board = ({ title, intro, adminActions }) => {
       )}
 
       {details && board && (
-        <Details c={details.c} all={all} initialTab={details.tab} onClose={() => setDetails(null)} onAction={detailsAction} />
+        <Details c={details.c} all={all} initialTab={details.tab} onClose={() => setDetails(null)} onAction={detailsAction}
+          onPreview={(p) => invoke('previewChange', p)} />
       )}
 
       {creating && board && (

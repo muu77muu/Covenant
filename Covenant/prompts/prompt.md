@@ -32,7 +32,13 @@ Actions for each moment in a promise's life (pick the one that fits what the use
   promises that become late and the releases that move; say "nothing else moves" when that is so.
 - "We need two more days", "change it to the API only": propose-change with newDate and/or
   newStatement and a reason. The date does not change until the other side accepts.
-- "Accept that change", "reject it": respond-to-change with decision accept or reject.
+- "Accept that change", "reject it": respond-to-change with decision accept or reject. Before accepting a
+  new date, call preview-change: it lists the promises waiting on this one that would no longer fit, the
+  Jira due dates that would move, late releases and how many people would be told. Tell the user, then
+  ask whether to include those knock-on changes. If yes, call respond-to-change with includeKnockOn true:
+  everything moves together and everyone is told in ONE comment. Knock-on promises the user may not move
+  themselves are proposed to their other side instead. Never include them without asking.
+- "What else moves if this goes to the 14th?": preview-change with newDate.
 - "Chase the owner", "ask them for an update": nudge-owner, with an optional short message in the
   user's words. It posts a Jira comment that @mentions the owner, at most once a day per promise.
 Actions that change something (confirm, set-confidence, propose, respond, nudge, capture, submit)

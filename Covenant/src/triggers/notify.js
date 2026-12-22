@@ -92,3 +92,40 @@ export async function nudgeOwner(c, askedById, message) {
       + 'Is it still on track? Set your confidence, update your forecast or propose a new date in the Covenant panel on this issue.'
       + (message ? ` Their note: "${message}"` : ''))));
 }
+
+// One comment for a whole change set (src/actions/changeSet.js), on the root promise's deliverable:
+// it @mentions everyone on either side of every promise that moved, once, and lists each change.
+// A comment that mentions several people sends each of them a single Jira notification, instead of
+// one comment (and one email) per promise.
+//   result: { root, applied: [...], proposed: [...], skipped: [...], tasks: [...], releases: [...] }
+export async function postChangeSetSummary(rootIssueKey, result, deciderId, notifyIds) {
+  const para = (...content) => ({ type: 'paragraph', content });
+  const item = (t) => ({ type: 'listItem', content: [para(text(t))] });
+  const list = (items) => ({ type: 'bulletList', content: items.map(item) });
+  const r = result.root;
+  const blocks = [
+    para(mention(deciderId), text(` accepted moving "${r.statement}" from ${r.oldDate} to ${r.newDate}`
+      + (r.reason ? ` (${r.reason})` : '') + '. Knock-on changes, reviewed and confirmed together:')),
+  ];
+  if (result.applied.length) {
+    blocks.push(para(text('Moved now:')),
+      list(result.applied.map((p) => `${p.deliverableIssueKey}: ${p.provider} → ${p.recipient}, ${p.oldDate} → ${p.newDate}`)));
+  }
+  if (result.proposed.length) {
+    blocks.push(para(text('Proposed, waiting for the other side to accept in the Covenant panel:')),
+      list(result.proposed.map((p) => `${p.deliverableIssueKey}: ${p.provider} → ${p.recipient}, ${p.oldDate} → ${p.newDate}`)));
+  }
+  if (result.tasks.length) {
+    blocks.push(para(text('Jira due dates moved:')), list(result.tasks.map((t) => `${t.key}: ${t.oldDue} → ${t.newDue}`)));
+  }
+  if (result.skipped.length) {
+    blocks.push(para(text('Not changed (already has a change waiting for an answer): '
+      + result.skipped.map((p) => p.deliverableIssueKey).join(', '))));
+  }
+  if (result.releases.length) {
+    blocks.push(para(text(`Releases that now ship late: ${result.releases.map((x) => `${x.name} (due ${x.releaseDate}, ${x.lateBy} d late)`).join(', ')}.`)));
+  }
+  const who = notifyIds.filter((id) => id && id !== deciderId);
+  if (who.length) blocks.push(para(text('For: '), ...who.flatMap((id, i) => [...(i ? [text(', ')] : []), mention(id)])));
+  return postComment(rootIssueKey, { type: 'doc', version: 1, content: blocks });
+}

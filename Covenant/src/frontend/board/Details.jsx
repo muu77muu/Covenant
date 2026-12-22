@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Button, DatePicker, DynamicTable, Inline, Label, Lozenge, Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle,
-  ModalTransition, RadioGroup, SectionMessage, Select, Stack, Tab, TabList, TabPanel, Tabs, Text, TextArea, User,
+  Button, Checkbox, DatePicker, DynamicTable, Inline, Label, Lozenge, Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle,
+  ModalTransition, RadioGroup, SectionMessage, Select, Spinner, Stack, Tab, TabList, TabPanel, Tabs, Text, TextArea, User,
 } from '@forge/react';
 import { slipImpact } from '../../engine/impact.js';
+import { planCascade } from '../../engine/cascade.js';
 import { describeChange, describeEvent } from '../../engine/history.js';
 import { describeReason } from '../../engine/risk.js';
 import { statusOf, teamsOf } from '../../engine/teams.js';
@@ -16,6 +17,10 @@ import { StatusLozenge, issueLink } from './parts.jsx';
 //                      accepts or rejects it (src/actions/changes.js)
 //   Confidence       - the owner says how sure they are it makes the date (low = at risk now)
 //   History          - everything that happened to the promise, newest first
+//   Review changes   - opens when the person accepts a new date: every knock-on change (promises
+//                      that wait on this one, their Jira due dates, late releases, who is told),
+//                      each with a tick box, then ONE confirmation applies them all and posts ONE
+//                      summary comment (src/actions/changeSet.js, engine/cascade.js)
 // Actions go through onAction(name, payload, describeResult), which closes the window, runs the
 // resolver and shows the result at the top of the board.
 
@@ -26,10 +31,23 @@ const CONFIDENCE = [
   { name: 'confidence', value: 'low', label: 'Low: it is unlikely to make the date (shows as at risk)' },
 ];
 
+// Tabs by name: the Review changes tab only exists while a change set is being reviewed.
+const BASE_TABS = ['slip', 'change', 'confidence', 'history'];
+const HOW = {
+  apply: { appearance: 'success', label: 'Moves now' },
+  propose: { appearance: 'new', label: 'Proposed to its other side' },
+  skip: { appearance: 'default', label: 'Not changed' },
+};
+const promiseHead = { cells: ['', 'Promise', 'Teams', 'Date', 'How', 'Because of'].map((c, i) => ({ key: `h${i}`, content: c })) };
+const taskHead = { cells: ['', 'Jira issue', 'Due date'].map((c, i) => ({ key: `t${i}`, content: c })) };
+
 const impactHead = { cells: ['Promise', 'Teams', 'Due', 'Would land', 'Late by', 'Because of'].map((c) => ({ key: c, content: c })) };
 
-export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
-  const [tab, setTab] = useState(initialTab);
+export const Details = ({ c, all, onClose, onAction, onPreview, initialTab = 0 }) => {
+  const [tab, setTab] = useState(BASE_TABS[initialTab] ?? 'slip');
+  const [review, setReview] = useState(null);         // { loading } | { plan, canApply } | { error }
+  const [include, setInclude] = useState(new Set());  // knock-on promise ids ticked
+  const [taskKeys, setTaskKeys] = useState(new Set()); // Jira issues whose due date moves
   const [days, setDays] = useState(3);
   const [newDate, setNewDate] = useState('');
   const [newStatement, setNewStatement] = useState('');
@@ -41,6 +59,28 @@ export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
   const t = teamsOf(c);
   const open = c.lifecycle !== 'fulfilled';
   const pending = c.pendingChange;
+  const tabs = review ? ['slip', 'change', 'review', 'confidence', 'history'] : BASE_TABS;
+  // While proposing a date: the promises waiting on this one that the new date would push back
+  // (computed here from the board's data; the exact plan is made again when it is accepted).
+  const proposalKnockOn = useMemo(() => (newDate && newDate > (c.committedDate ?? '') ? planCascade(all, c.id, newDate) : null),
+    [all, c.id, c.committedDate, newDate]);
+
+  // "Review and accept": asks the server for the full plan, ticks everything that can change.
+  const startReview = async () => {
+    setReview({ loading: true });
+    setTab('review');
+    try {
+      const r = await onPreview({ id: c.id });
+      if (r?.error) { setReview({ error: r.error }); return; }
+      const plan = r.plan;
+      setInclude(new Set((plan?.promises ?? []).filter((p) => p.mode !== 'skip').map((p) => p.id)));
+      setTaskKeys(new Set((plan?.tasks ?? []).map((x) => x.key)));
+      setReview({ plan, canApply: r.canApply, note: r.note });
+    } catch (e) { setReview({ error: String(e) }); }
+  };
+  const toggle = (set, setter, id) => { const n = new Set(set); if (n.has(id)) n.delete(id); else n.add(id); setter(n); };
+  const plan = review?.plan;
+  const nChanges = 1 + include.size + taskKeys.size;
 
   const impactRows = (impact?.affected ?? []).map((a) => ({ key: a.id, cells: [
     { key: 's', content: (
@@ -74,10 +114,11 @@ export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
               <Text>{c.statement}</Text>
             </Stack>
 
-            <Tabs id={`details-${c.id}`} selected={tab} onChange={setTab}>
+            <Tabs id={`details-${c.id}`} selected={Math.max(0, tabs.indexOf(tab))} onChange={(i) => setTab(tabs[i])}>
               <TabList>
                 <Tab>What if it slips</Tab>
                 <Tab>{pending ? 'Change (waiting)' : 'Change'}</Tab>
+                {review && <Tab>Review changes</Tab>}
                 <Tab>Confidence</Tab>
                 <Tab>{`History (${(c.history ?? []).length})`}</Tab>
               </TabList>
@@ -124,8 +165,10 @@ export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
                             <Label labelFor="decide-note">Note to the proposer (optional)</Label>
                             <TextArea id="decide-note" value={note} onChange={(e) => setNote(e.target.value)} />
                             <Inline space="space.100">
-                              <Button appearance="primary" onClick={() => onAction('decideChange', { id: c.id, accept: true, note },
-                                (r) => r.message)}>Accept change</Button>
+                              {pending.newDate
+                                ? <Button appearance="primary" onClick={startReview}>Review and accept…</Button>
+                                : <Button appearance="primary" onClick={() => onAction('decideChange', { id: c.id, accept: true, note },
+                                  (r) => r.message)}>Accept change</Button>}
                               <Button onClick={() => onAction('decideChange', { id: c.id, accept: false, note }, (r) => r.message)}>Reject</Button>
                             </Inline>
                           </Stack>
@@ -148,9 +191,14 @@ export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
                         <Label labelFor="chg-reason">Why it has to change *</Label>
                         <TextArea id="chg-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
                       </Stack>
-                      {newDate && impact && (
-                        <Text size="small">{`Tip: check the "What if it slips" tab to see what a later date moves for the teams waiting.`}</Text>
-                      )}
+                      {proposalKnockOn && (proposalKnockOn.promises.length > 0
+                        ? (
+                          <SectionMessage appearance="warning" title={`If accepted, ${proposalKnockOn.promises.length} promise(s) waiting on this one also move`}>
+                            <Text>{proposalKnockOn.promises.map((p) => `${p.deliverableIssueKey} (${p.provider} → ${p.recipient}) ${p.oldDate} → ${p.newDate}`).join(' · ')}</Text>
+                            <Text size="small">Whoever accepts reviews these knock-on changes and confirms them together, and everyone involved is told in one comment.</Text>
+                          </SectionMessage>
+                        )
+                        : <Text size="small">Nothing waiting on this promise has to move for that date.</Text>)}
                     </Stack>
                   )}
                   {!pending && !c.canPropose && (
@@ -159,6 +207,58 @@ export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
                 </Stack>
               </TabPanel>
 
+              {/* ---------- review changes (only while a change set is reviewed) ---------- */}
+              {review && (
+                <TabPanel>
+                  <Stack space="space.150">
+                    {review.loading && <Spinner label="Working out the knock-on changes" />}
+                    {review.error && <SectionMessage appearance="error"><Text>{review.error}</Text></SectionMessage>}
+                    {!review.loading && !review.error && !plan && <Text>{review.note ?? 'Nothing else moves.'}</Text>}
+                    {plan && (
+                      <Stack space="space.150">
+                        <SectionMessage appearance={plan.promises.length || plan.releases.length ? 'warning' : 'success'}
+                          title={`${plan.root.deliverableIssueKey} moves ${plan.root.oldDate} → ${plan.root.newDate} (${plan.root.movesBy} d)`}>
+                          <Text>{plan.promises.length === 0
+                            ? 'Nothing waiting on it has to move: the promises after it have enough slack.'
+                            : `${plan.promises.length} promise(s) wait on it and no longer fit: ${plan.counts.apply} can move now, `
+                              + `${plan.counts.propose} will be proposed to their other side${plan.counts.skip ? `, ${plan.counts.skip} already have a change waiting` : ''}.`}</Text>
+                          {plan.tasks.length > 0 && <Text>{`${plan.tasks.length} Jira due date(s) would fall before the new plan and can move with it.`}</Text>}
+                          {plan.releases.length > 0 && <Text>{`Releases that would ship late: ${plan.releases.map((r) => `${r.name} (due ${r.releaseDate}, ${r.lateBy} d late)`).join(', ')}.`}</Text>}
+                          <Text size="small">{`One summary comment tells the ${plan.notify.length} other people involved, instead of a comment per promise.`}</Text>
+                        </SectionMessage>
+                        {plan.promises.length > 0 && (
+                          <DynamicTable head={promiseHead} label="Knock-on promises" rowsPerPage={10} rows={plan.promises.map((p) => ({ key: p.id, cells: [
+                            { key: 'x', content: p.mode === 'skip' ? '' : (
+                              <Checkbox isChecked={include.has(p.id)} label="Include" onChange={() => toggle(include, setInclude, p.id)} />) },
+                            { key: 's', content: (
+                              <Stack space="space.0">
+                                <Inline space="space.050" alignBlock="center">{issueLink(p.deliverableIssueKey)}
+                                  {['high', 'critical'].includes(p.criticality) && <Lozenge appearance="removed">{p.criticality}</Lozenge>}</Inline>
+                                <Text size="small">{p.statement}</Text>
+                              </Stack>) },
+                            { key: 't', content: `${p.provider} → ${p.recipient}` },
+                            { key: 'd', content: `${p.oldDate} → ${p.newDate} (+${p.movesBy} d)` },
+                            { key: 'h', content: (
+                              <Stack space="space.0">
+                                <Lozenge appearance={HOW[p.mode].appearance}>{HOW[p.mode].label}</Lozenge>
+                                {p.note && <Text size="small">{p.note}</Text>}
+                              </Stack>) },
+                            { key: 'v', content: p.via ?? '' },
+                          ] }))} />
+                        )}
+                        {plan.tasks.length > 0 && (
+                          <DynamicTable head={taskHead} label="Jira due dates" rows={plan.tasks.map((x) => ({ key: x.key, cells: [
+                            { key: 'x', content: <Checkbox isChecked={taskKeys.has(x.key)} label="Move" onChange={() => toggle(taskKeys, setTaskKeys, x.key)} /> },
+                            { key: 'k', content: issueLink(x.key) },
+                            { key: 'd', content: `${x.oldDue} → ${x.newDue}` },
+                          ] }))} />
+                        )}
+                        <Text size="small">Unticked promises keep their date; they are re-scored, and will show as at risk if they no longer fit. Due dates move as you, so Jira only changes the ones you may edit.</Text>
+                      </Stack>
+                    )}
+                  </Stack>
+                </TabPanel>
+              )}
               {/* ---------- confidence ---------- */}
               <TabPanel>
                 <Stack space="space.150">
@@ -193,13 +293,20 @@ export const Details = ({ c, all, onClose, onAction, initialTab = 0 }) => {
           </Stack>
         </ModalBody>
         <ModalFooter>
-          {tab === 1 && !pending && c.canPropose && (
+          {tab === 'review' && review && !review.loading && !review.error && (
+            <Button appearance="primary" onClick={() => onAction('applyChangeSet',
+              { id: c.id, include: [...include], tasks: [...taskKeys], note }, (r) => r.message)}>
+              {`Confirm ${nChanges} change${nChanges === 1 ? '' : 's'}`}
+            </Button>
+          )}
+          {tab === 'review' && <Button appearance="subtle" onClick={() => { setReview(null); setTab('change'); }}>Back</Button>}
+          {tab === 'change' && !pending && c.canPropose && (
             <Button appearance="primary" isDisabled={!reason.trim() || (!newDate && !newStatement.trim())}
               onClick={() => onAction('proposeChange', { id: c.id, newDate: newDate || null, newStatement, reason }, (r) => r.message)}>
               Propose change
             </Button>
           )}
-          {tab === 2 && c.isOwner && open && c.confirmation === 'confirmed' && (
+          {tab === 'confidence' && c.isOwner && open && c.confirmation === 'confirmed' && (
             <Button appearance="primary" onClick={() => onAction('setConfidence', { id: c.id, level: confidence, note: confidenceNote },
               (r) => r.message)}>Save confidence</Button>
           )}

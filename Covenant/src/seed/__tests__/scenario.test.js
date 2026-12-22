@@ -118,3 +118,19 @@ describe('demo with two people', () => {
     expect(alone.every((c) => c.ownerId === ME && c.capturedBy === ME && !c.escalationContactId)).toBe(true);
   });
 });
+
+describe('demo knock-on changes', () => {
+  it('accepting QA\'s or the tech lead\'s proposed date moves the promises waiting on it', async () => {
+    const { planCascade } = await import('../../engine/cascade.js');
+    const est = Object.fromEntries(TASKS.map((t) => [t.id, t.est ? parseInt(t.est, 10) : null]));
+    const base = '2026-12-22';
+    const day = (n) => new Date(Date.parse(`${base}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+    const list = COMMITMENTS.map((c) => ({ id: c.on, projectKey: 'ORB', deliverableIssueKey: c.on, dependentIssueKeys: c.waits,
+      committedDate: day(c.date), confirmation: c.confirmed ? 'confirmed' : 'proposed', lifecycle: 'open',
+      remainingDays: est[c.on], providerTeam: c.from, recipientTeam: c.to, statement: '' }));
+    const moved = (on) => planCascade(list, on, day(COMMITMENTS.find((c) => c.on === on).propose.date), { isAdmin: () => true })
+      .promises.map((p) => p.id);
+    expect(moved('qahot')).toEqual(['hotfix', 'verify']);
+    expect(moved('pg').length).toBeGreaterThan(0);
+  });
+});

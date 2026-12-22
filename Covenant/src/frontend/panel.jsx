@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
-  Box, Button, ButtonGroup, DatePicker, Heading, Inline, Lozenge, SectionMessage, Select, Spinner, Stack, Strong, Text,
+  Box, Button, ButtonGroup, Checkbox, DatePicker, Heading, Inline, Lozenge, SectionMessage, Select, Spinner, Stack, Strong, Text,
   TextArea, Textfield, User, UserPicker,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
@@ -190,7 +190,51 @@ const Change = ({ c, onAction }) => {
   const [wording, setWording] = useState('');
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
+  const [review, setReview] = useState(null);    // knock-on plan while reviewing an accept
+  const [withKnockOn, setWithKnockOn] = useState(true);
   const p = c.pendingChange;
+  // "Review and accept": the knock-on changes of the new date (src/actions/changeSet.js), so they
+  // can be confirmed together, with one summary comment instead of one per promise.
+  const startReview = async () => {
+    setReview({ loading: true });
+    try {
+      const r = await invoke('previewChange', { id: c.id });
+      setReview(r?.error ? { error: r.error } : { plan: r.plan });
+    } catch (e) { setReview({ error: String(e) }); }
+  };
+  if (p && review) {
+    const plan = review.plan;
+    const n = (plan?.promises ?? []).filter((x) => x.mode !== 'skip').length + (plan?.tasks ?? []).length;
+    return (
+      <SectionMessage appearance="warning" title="Review changes before accepting">
+        <Stack space="space.100">
+          {review.loading && <Spinner size="small" label="Working out the knock-on changes" />}
+          {review.error && <Text>{review.error}</Text>}
+          {plan && <Text>{`${plan.root.deliverableIssueKey} moves ${plan.root.oldDate} → ${plan.root.newDate}.`}</Text>}
+          {plan && plan.promises.length === 0 && <Text>Nothing waiting on it has to move.</Text>}
+          {(plan?.promises ?? []).map((x) => (
+            <Text key={x.id}>{`• ${x.deliverableIssueKey} (${x.provider} → ${x.recipient}) ${x.oldDate} → ${x.newDate}: `
+              + (x.mode === 'apply' ? 'moves now' : x.mode === 'propose' ? 'proposed to its other side' : `not changed, ${x.note}`)}</Text>
+          ))}
+          {(plan?.tasks ?? []).map((x) => <Text key={x.key}>{`• Jira due date of ${x.key}: ${x.oldDue} → ${x.newDue}`}</Text>)}
+          {(plan?.releases ?? []).length > 0 && <Text>{`Releases that ship late: ${plan.releases.map((r) => r.name).join(', ')}`}</Text>}
+          {n > 0 && <Checkbox isChecked={withKnockOn} onChange={() => setWithKnockOn(!withKnockOn)}
+            label={`Also make these ${n} knock-on change(s), and tell everyone in one comment`} />}
+          {!review.loading && (
+            <ButtonGroup>
+              <Button spacing="compact" appearance="primary" isDisabled={Boolean(review.error)}
+                onClick={() => (withKnockOn && n > 0
+                  ? onAction('applyChangeSet', { id: c.id, note })
+                  : onAction('decideChange', { id: c.id, accept: true, note }))}>
+                {withKnockOn && n > 0 ? `Confirm ${n + 1} changes` : 'Accept this change only'}
+              </Button>
+              <Button spacing="compact" appearance="subtle" onClick={() => setReview(null)}>Back</Button>
+            </ButtonGroup>
+          )}
+        </Stack>
+      </SectionMessage>
+    );
+  }
   if (p) {
     return (
       <SectionMessage appearance="information" title="A change to this promise is waiting for an answer">
@@ -202,7 +246,9 @@ const Change = ({ c, onAction }) => {
           {c.canDecide ? (
             <Inline space="space.100" alignBlock="end" shouldWrap>
               <Textfield isCompact width={240} placeholder="Note to the proposer (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
-              <Button spacing="compact" appearance="primary" onClick={() => onAction('decideChange', { id: c.id, accept: true, note })}>Accept</Button>
+              {p.newDate
+                ? <Button spacing="compact" appearance="primary" onClick={startReview}>Review and accept…</Button>
+                : <Button spacing="compact" appearance="primary" onClick={() => onAction('decideChange', { id: c.id, accept: true, note })}>Accept</Button>}
               <Button spacing="compact" onClick={() => onAction('decideChange', { id: c.id, accept: false, note })}>Reject</Button>
             </Inline>
           ) : <Text>The other side of the promise, or a project admin, decides. Until then it keeps its current date.</Text>}

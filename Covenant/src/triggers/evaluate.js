@@ -46,7 +46,12 @@ async function downstreamIds(c) {
 
 // cascade: when this commitment's risk changes, re-evaluate the commitments that depend on it once
 // (one level only, so a cycle of Blocks links cannot loop).
-export async function reevaluate(commitmentId, today = new Date().toISOString().slice(0, 10), { cascade = true } = {}) {
+// quiet: a change set (src/actions/changeSet.js) has just told everyone in one summary comment.
+// The "now at risk" comment, the owner reminder and the check-in are then recorded as sent without
+// being posted, so the people involved are not told again one promise at a time. Escalations to
+// someone else (still at risk, critical breach) are still sent.
+const COVERED_BY_SUMMARY = new Set(['owner_reminder', 'stale_nudge']);
+export async function reevaluate(commitmentId, today = new Date().toISOString().slice(0, 10), { cascade = true, quiet = false } = {}) {
   const c = await getCommitment(commitmentId);
   if (!c) return;
   const graph = await buildGraph(c.deliverableIssueKey, 'app');   // fresh state: event order doesn't matter
@@ -81,7 +86,10 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
   c.upstream = await upstreamOf(c);
   c.urgency = urgencyScore(c, today);
 
-  if (changed && r.risk === 'at_risk') await notifyStateChange(c);  // sets c.lastNotified
+  if (changed && r.risk === 'at_risk') {
+    if (quiet) c.lastNotified = `${c.risk}:${(c.riskReasons ?? []).join(',')}`;   // same key notifyStateChange uses
+    else await notifyStateChange(c);                                              // sets c.lastNotified
+  }
 
   // Escalations: each is sent once (keyed in c.escalations); a failed one is retried next run.
   let due = escalationsDue(c, today, now.getTime());
@@ -89,6 +97,7 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
     due = due.filter((e) => e.kind !== 'still_at_risk');
   }
   for (const e of due) {
+    if (quiet && COVERED_BY_SUMMARY.has(e.kind)) { c.escalations = { ...(c.escalations ?? {}), [e.key]: now.toISOString() }; continue; }
     if (await sendEscalation(c, e)) c.escalations = { ...(c.escalations ?? {}), [e.key]: now.toISOString() };
   }
 
@@ -96,7 +105,7 @@ export async function reevaluate(commitmentId, today = new Date().toISOString().
 
   if (cascade && changed) {
     for (const id of await downstreamIds(c)) {
-      try { await reevaluate(id, today, { cascade: false }); }
+      try { await reevaluate(id, today, { cascade: false, quiet }); }
       catch (e) { console.error(`Covenant: cascade re-evaluation of ${id} failed`, e); }
     }
   }
